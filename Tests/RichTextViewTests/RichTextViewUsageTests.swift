@@ -604,6 +604,46 @@ final class RichTextViewUsageTests: XCTestCase {
         await fulfillment(of: [installed], timeout: 3)
     }
 
+    func testViewportPrefetchAndRetentionChangeIndependently() async throws {
+        let layer = RichRenderLayer()
+        layer.bounds = CGRect(x: 0, y: 0, width: 80, height: 4096)
+        let delegate = StreamingLayerDelegate()
+        layer.richDisplayDelegate = delegate
+        delegate.task.display = { context, _, _ in context.fill(context.boundingBoxOfClipPath) }
+
+        func waitForStrips(_ ready: () -> Bool) async throws {
+            for _ in 0..<200 {
+                if ready() { return }
+                try await Task.sleep(nanoseconds: 10_000_000)
+            }
+            XCTFail("Timed out waiting for viewport strips")
+        }
+
+        func move(to y: CGFloat, expecting origins: Set<CGFloat>) async throws {
+            layer.updateVisibleRect(CGRect(x: 0, y: y, width: 80, height: 512))
+            layer.displayIfNeeded()
+            try await waitForStrips {
+                let strips = layer.sublayers ?? []
+                return Set(strips.map { $0.frame.minY }) == origins && strips.allSatisfy { $0.contents != nil }
+            }
+        }
+
+        try await move(to: 250, expecting: [0, 512])
+        let original = try XCTUnwrap(layer.sublayers?.first { $0.frame.minY == 512 }?.contents)
+        // Cross a prefetch boundary without changing the retention range.
+        try await move(to: 260, expecting: [0, 512, 1024])
+        try await move(to: 1020, expecting: [0, 512, 1024, 1536])
+        // Only the retention range changes here.
+        try await move(to: 1030, expecting: [512, 1024, 1536])
+        XCTAssertTrue(layer.sublayers?.first { $0.frame.minY == 512 }?.contents as AnyObject? === original as AnyObject)
+        layer.setNeedsDisplay()
+        layer.displayIfNeeded()
+        try await waitForStrips {
+            guard let bitmap = layer.sublayers?.first(where: { $0.frame.minY == 512 })?.contents else { return false }
+            return bitmap as AnyObject !== original as AnyObject
+        }
+    }
+
     func testReturningToViewportWhileCancelledStripIsStillDrawing() async {
         let layer = RichRenderLayer()
         layer.bounds = CGRect(x: 0, y: 0, width: 80, height: 8_192)

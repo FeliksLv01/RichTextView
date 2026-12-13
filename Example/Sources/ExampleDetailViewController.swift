@@ -17,6 +17,19 @@ final class ExampleDetailViewController: UIViewController, UIScrollViewDelegate 
     private let streamingLayoutEngine = RichTextLayoutEngine()
     private var documentTask: Task<Void, Never>?
     private var memoryTimer: Timer?
+    private lazy var memoryBadge: UILabel = {
+        let label = UILabel()
+        label.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+        label.textColor = .white
+        label.backgroundColor = UIColor.black.withAlphaComponent(0.78)
+        label.textAlignment = .center
+        label.layer.cornerRadius = 13
+        label.clipsToBounds = true
+        label.isUserInteractionEnabled = false
+        label.accessibilityIdentifier = "example.physicalFootprint"
+        label.isHidden = true
+        return label
+    }()
     private var renderedWidth: CGFloat = 0
     private var followsStreamingContent = true
     private var needsStreamingScrollToBottom = false
@@ -54,6 +67,7 @@ final class ExampleDetailViewController: UIViewController, UIScrollViewDelegate 
             let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated { self?.updateMemoryReading() }
             }
+            timer.tolerance = 0.15
             RunLoop.main.add(timer, forMode: .common)
             memoryTimer = timer
             updateMemoryReading()
@@ -78,6 +92,11 @@ final class ExampleDetailViewController: UIViewController, UIScrollViewDelegate 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         scrollView.frame = view.bounds
+        if example == .longDocument {
+            let safe = view.safeAreaLayoutGuide.layoutFrame
+            let width = min(200, max(0, safe.width - 24))
+            memoryBadge.frame = CGRect(x: safe.maxX - width - 12, y: safe.minY + 6, width: width, height: 26)
+        }
 
         let horizontalInset: CGFloat = 20
         let contentWidth = max(0, scrollView.bounds.width - horizontalInset * 2)
@@ -103,7 +122,7 @@ final class ExampleDetailViewController: UIViewController, UIScrollViewDelegate 
         let noteHeight = noteLabel.sizeThatFits(
             CGSize(width: contentWidth, height: .greatestFiniteMagnitude)
         ).height
-        noteLabel.frame = CGRect(x: horizontalInset, y: 24, width: contentWidth, height: noteHeight)
+        noteLabel.frame = CGRect(x: horizontalInset, y: example == .longDocument ? 44 : 24, width: contentWidth, height: noteHeight)
 
         let richTextY = noteLabel.frame.maxY + 24
         let richTextSize: CGSize
@@ -159,6 +178,7 @@ final class ExampleDetailViewController: UIViewController, UIScrollViewDelegate 
         scrollView.alwaysBounceVertical = true
         scrollView.delegate = self
         view.addSubview(scrollView)
+        if example == .longDocument { view.addSubview(memoryBadge) }
 
         noteLabel.font = .preferredFont(forTextStyle: .subheadline)
         noteLabel.textColor = .secondaryLabel
@@ -239,7 +259,9 @@ final class ExampleDetailViewController: UIViewController, UIScrollViewDelegate 
             }
         }
         if result == KERN_SUCCESS {
-            navigationItem.prompt = String(format: "Physical footprint · %.1f MB", Double(info.phys_footprint) / 1_000_000)
+            let reading = String(format: "Physical footprint · %.1f MB", Double(info.phys_footprint) / 1_000_000)
+            if memoryBadge.text != reading { memoryBadge.text = reading }
+            memoryBadge.isHidden = false
         }
     }
 

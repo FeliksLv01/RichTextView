@@ -252,6 +252,14 @@ final class RichRenderLayer: CALayer {
     private var pendingBitmapTask: RichRenderLayerDisplayTask?
     private var nativeTask: RichRenderLayerDisplayTask?
     private var requestedViewport: CGRect?
+    // Main-thread scheduling only. Keep the exact viewport for the next redraw.
+    private struct StripWindow: Equatable {
+        let keep: ClosedRange<Int>?
+        let prefetch: ClosedRange<Int>?
+        let size: CGSize
+        let scale: CGFloat
+    }
+    private var scheduledWindow: StripWindow?
     private weak var stripTask: RichRenderLayerDisplayTask?
     private var strips: [Int: CALayer] = [:]
     private var idleStrips: [CALayer] = []
@@ -362,6 +370,10 @@ final class RichRenderLayer: CALayer {
         let keep = documentBounds.intersection(rect.insetBy(dx: 0, dy: -rect.height))
         let keepRange = Self.stripRange(in: keep)
         let prefetch = documentBounds.intersection(rect.insetBy(dx: 0, dy: -0.5 * rect.height))
+        let scale = max(1, contentsScale)
+        let window = StripWindow(keep: keepRange, prefetch: Self.stripRange(in: prefetch), size: size, scale: scale)
+        guard redraw || window != scheduledWindow else { return }
+        scheduledWindow = window
         CATransaction.begin()
         CATransaction.setDisableActions(true)
 
@@ -372,10 +384,9 @@ final class RichRenderLayer: CALayer {
             if idleStrips.count < 6 { idleStrips.append(strip) }
         }
         var required = redraw ? Set(strips.keys) : Set<Int>()
-        if let range = Self.stripRange(in: prefetch) {
+        if let range = window.prefetch {
             required.formUnion(range.filter { redraw || strips[$0] == nil })
         }
-        let scale = max(1, contentsScale)
         if redraw { awaitsFirstStrip = true }
         guardLock.lock()
         activeKeepRange = keepRange
@@ -410,7 +421,10 @@ final class RichRenderLayer: CALayer {
                     self.guardLock.lock()
                     self.inFlightStrips.removeValue(forKey: index)
                     self.guardLock.unlock()
-                    guard let image else { return }
+                    guard let image else {
+                        self.scheduledWindow = nil
+                        return
+                    }
                     CATransaction.begin()
                     CATransaction.setDisableActions(true)
                     self.installStrip(image, index: index, frame: frame, scale: scale)
@@ -594,6 +608,7 @@ final class RichRenderLayer: CALayer {
         inFlightStrips.removeAll()
         guardLock.unlock()
         stripTask = nil
+        scheduledWindow = nil
         awaitsFirstStrip = false
         pendingBitmapTask = nil
     }
