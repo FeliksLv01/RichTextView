@@ -1,3 +1,4 @@
+import RichTextView
 import Foundation
 internal import SwiftTreeSitter
 internal import TreeSitterSwift

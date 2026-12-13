@@ -1,209 +1,5 @@
 import UIKit
 
-struct RichTableCellLayout: Sendable {
-    let snapshot: RichElementSnapshot
-    let layout: RichTextLayout
-    let frame: CGRect
-}
-
-struct RichTableLayoutModel: @unchecked Sendable {
-    let id: String
-    let rows: [[RichTableCellLayout]]
-    let columnEdges: [CGFloat]
-    let rowEdges: [CGFloat]
-    let headerRows: IndexSet
-    let viewportSize: CGSize
-    let contentSize: CGSize
-    let style: RichTableStyle
-    let copyText: String
-}
-
-enum RichTableLayoutBuilder {
-    static func make(
-        id: String,
-        rows: [(RichTableRowElement, Bool)],
-        constrainedWidth: CGFloat,
-        style: RichTableStyle
-    ) -> RichTableLayoutModel? {
-        let columnCount = rows.map { $0.0.cells.count }.max() ?? 0
-        guard columnCount > 0, constrainedWidth > 0 else { return nil }
-        let maximumContentWidth = style.maximumCellContentWidth
-        var preparedRows: [(cells: [RichElementSnapshot], isHeader: Bool)] = []
-        var columnWidths = Array(repeating: style.minimumColumnWidth, count: columnCount)
-
-        for (row, isHeader) in rows {
-            let cells = row.cells.enumerated().map { index, cell in
-                let alignedSnapshot = snapshot(for: cell)
-                let intrinsicLayout = RichTextLayoutEngine.shared.layout(
-                    snapshot: snapshot(for: cell, appliesAlignment: false),
-                    constrainedTo: CGSize(width: maximumContentWidth, height: .greatestFiniteMagnitude),
-                    cachesLayouts: false
-                )
-                let width = min(
-                    style.maximumColumnWidth,
-                    max(
-                        style.minimumColumnWidth,
-                        intrinsicLayout.contentSize.width + style.cellInsets.left + style.cellInsets.right
-                    )
-                )
-                columnWidths[index] = max(columnWidths[index], width)
-                return alignedSnapshot
-            }
-            preparedRows.append((cells, isHeader))
-        }
-
-        var cellRows: [[RichTableCellLayout]] = []
-        var rowEdges: [CGFloat] = [0]
-        var headerRows = IndexSet()
-        var y: CGFloat = 0
-        let contentWidth = columnWidths.reduce(0, +)
-        for row in preparedRows {
-            var cells: [RichTableCellLayout] = []
-            var layouts: [(RichElementSnapshot, RichTextLayout)] = []
-            var rowHeight = style.minimumRowHeight
-            for (index, cell) in row.cells.enumerated() {
-                let width = max(
-                    1,
-                    columnWidths[index] - style.cellInsets.left - style.cellInsets.right
-                )
-                let layout = RichTextLayoutEngine.shared.layout(
-                    snapshot: cell,
-                    constrainedTo: CGSize(width: width, height: .greatestFiniteMagnitude)
-                )
-                rowHeight = max(
-                    rowHeight,
-                    layout.contentSize.height + style.cellInsets.top + style.cellInsets.bottom
-                )
-                layouts.append((cell, layout))
-            }
-            rowHeight = ceil(rowHeight)
-            if row.isHeader {
-                headerRows.insert(cellRows.count)
-            }
-            var x: CGFloat = 0
-            for (index, value) in layouts.enumerated() {
-                let width = columnWidths[index]
-                let frame = CGRect(
-                    x: x + style.cellInsets.left,
-                    y: y + style.cellInsets.top,
-                    width: max(1, width - style.cellInsets.left - style.cellInsets.right),
-                    height: max(1, rowHeight - style.cellInsets.top - style.cellInsets.bottom)
-                )
-                cells.append(RichTableCellLayout(
-                    snapshot: value.0,
-                    layout: value.1,
-                    frame: frame
-                ))
-                x += width
-            }
-            cellRows.append(cells)
-            y += rowHeight
-            rowEdges.append(y)
-        }
-
-        var columnEdges: [CGFloat] = [0]
-        for width in columnWidths {
-            columnEdges.append((columnEdges.last ?? 0) + width)
-        }
-        return RichTableLayoutModel(
-            id: id,
-            rows: cellRows,
-            columnEdges: columnEdges,
-            rowEdges: rowEdges,
-            headerRows: headerRows,
-            viewportSize: CGSize(width: min(constrainedWidth, contentWidth), height: y),
-            contentSize: CGSize(width: contentWidth, height: y),
-            style: style,
-            copyText: copyText(rows: rows)
-        )
-    }
-
-    private static func snapshot(
-        for cell: RichTableCellElement,
-        appliesAlignment: Bool = true
-    ) -> RichElementSnapshot {
-        let children = !appliesAlignment || cell.alignment == .natural
-            ? cell.children
-            : cell.children.map { applying(cell.alignment, to: $0) }
-        return RichElementSnapshot(root: RichContainerElement(
-            id: "\(cell.id)/table-cell-root",
-            children: children
-        ))
-    }
-
-    private static func applying(_ alignment: RichTableCellAlignment, to element: RichElement) -> RichElement {
-        if let anchor = element as? RichAnchorElement {
-            return RichAnchorElement(
-                id: anchor.id,
-                attributedText: applying(alignment, to: anchor.attributedText),
-                action: anchor.action,
-                copyText: anchor.copyText,
-                maximumNumberOfLines: anchor.maximumNumberOfLines,
-                lineBreakMode: .byCharWrapping,
-                display: anchor.display
-            )
-        }
-        if let text = element as? RichTextElement {
-            return RichTextElement(
-                id: text.id,
-                attributedText: applying(alignment, to: text.attributedText),
-                copyText: text.copyText,
-                maximumNumberOfLines: text.maximumNumberOfLines,
-                lineBreakMode: .byCharWrapping,
-                display: text.display
-            )
-        }
-        if let container = element as? RichContainerElement {
-            return container.replacingChildren(container.children.map { applying(alignment, to: $0) })
-        }
-        return element
-    }
-
-    private static func applying(
-        _ alignment: RichTableCellAlignment,
-        to text: NSAttributedString
-    ) -> NSAttributedString {
-        let value = NSMutableAttributedString(attributedString: text)
-        let range = NSRange(location: 0, length: value.length)
-        guard range.length > 0 else { return value }
-        let textAlignment: NSTextAlignment
-        switch alignment {
-        case .natural: return value
-        case .left: textAlignment = .left
-        case .center: textAlignment = .center
-        case .right: textAlignment = .right
-        }
-        var styles: [(NSRange, NSMutableParagraphStyle)] = []
-        value.enumerateAttribute(.paragraphStyle, in: range) { attribute, range, _ in
-            let style = (attribute as? NSParagraphStyle)?.mutableCopy() as? NSMutableParagraphStyle
-                ?? NSMutableParagraphStyle()
-            style.alignment = textAlignment
-            style.lineBreakMode = .byCharWrapping
-            styles.append((range, style))
-        }
-        for (range, style) in styles {
-            value.addAttribute(.paragraphStyle, value: style, range: range)
-        }
-        return value
-    }
-
-    private static func copyText(rows: [(RichTableRowElement, Bool)]) -> String {
-        rows.map { row, _ in
-            row.cells.map { cell in
-                cell.children.map(copyText).joined()
-            }.joined(separator: "\t")
-        }.joined(separator: "\n")
-    }
-
-    private static func copyText(_ element: RichElement) -> String {
-        if let text = element as? RichTextElement { return text.copyText }
-        if let badge = element as? RichTextBadgeElement { return badge.copyText }
-        if let image = element as? RichImageElement { return image.copyText ?? "" }
-        if let attachment = element as? RichAttachmentElement { return attachment.copyText ?? "" }
-        return element.children.map(copyText).joined()
-    }
-}
-
 final class RichTableViewProvider: RichAttachmentViewProvider, @unchecked Sendable {
     static let reuseIdentifier = "RichTextView.Table"
     let model: RichTableLayoutModel
@@ -315,6 +111,19 @@ class RichTableCanvas: UIView, UIGestureRecognizerDelegate {
     )
     override class var layerClass: AnyClass { RichTableLayer.self }
     private var model: RichTableLayoutModel?
+    private(set) var loadedImages: [String: UIImage] = [:]
+
+    func updateImages(_ images: [String: UIImage]) {
+        guard let model else { return }
+        let relevant = model.remoteImageSources.keys.reduce(into: [String: UIImage]()) {
+            $0[$1] = images[$1]
+        }
+        guard relevant != loadedImages else { return }
+        loadedImages = relevant
+        attachments.updateTableImages(relevant)
+        redraw(model, traits: traitCollection)
+    }
+
     private var tileTask: RichRenderLayerDisplayTask?
     private var displayGeneration: UInt = 0
     private lazy var attachments = RichAttachmentManager(hostView: self)
@@ -353,6 +162,7 @@ class RichTableCanvas: UIView, UIGestureRecognizerDelegate {
                     globalRange: box.globalRange)
             }
         } }
+        loadedImages = [:]
         attachments.apply(boxes)
         redraw(model, traits: traitCollection)
     }
@@ -368,8 +178,9 @@ class RichTableCanvas: UIView, UIGestureRecognizerDelegate {
             layer.contents = nil
             return
         }
+        let images = loadedImages
         let draw = { (context: CGContext) in
-            traits.performAsCurrent { model.draw(in: context) }
+            traits.performAsCurrent { model.draw(in: context, loadedImages: images) }
         }
         if let tile = layer as? RichTiledLayer {
             let task = RichRenderLayerDisplayTask()
@@ -470,7 +281,7 @@ private extension RichTableLayoutModel {
         return rows[row][column]
     }
 
-    func draw(in context: CGContext) {
+    func draw(in context: CGContext, loadedImages: [String: UIImage]) {
         let clip = context.boundingBoxOfClipPath
         let grid = CGRect(origin: .zero, size: contentSize)
         let visible = clip.insetBy(dx: -style.borderWidth, dy: -style.borderWidth).intersection(grid)
@@ -500,7 +311,7 @@ private extension RichTableLayoutModel {
                 context.clip(to: cell.frame)
                 context.translateBy(x: cell.frame.minX, y: cell.frame.maxY)
                 context.scaleBy(x: 1, y: -1)
-                cell.layout.draw(in: context, size: cell.frame.size)
+                cell.layout.draw(in: context, size: cell.frame.size, loadedImages: loadedImages)
                 context.restoreGState()
             }
         }

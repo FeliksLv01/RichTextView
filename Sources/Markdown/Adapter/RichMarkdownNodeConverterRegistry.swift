@@ -1,36 +1,33 @@
 import CoreGraphics
-import Markdown
-#if SWIFT_PACKAGE
 import RichTextView
-#endif
 
 public struct RichMarkdownNodeConverterRegistry {
-    private let convertersByType: [ObjectIdentifier: any RichMarkdownNodeConverting]
+    private let convertersByKind: [RichMarkdownNode.Kind: any RichMarkdownNodeConverting]
 
     public init(converters: [any RichMarkdownNodeConverting]) {
-        var values: [ObjectIdentifier: any RichMarkdownNodeConverting] = [:]
+        var values: [RichMarkdownNode.Kind: any RichMarkdownNodeConverting] = [:]
         for converter in converters {
-            let key = ObjectIdentifier(converter.markupType)
-            precondition(values[key] == nil, "Duplicate Markdown converter: \(converter.markupType)")
+            let key = converter.kind
+            precondition(values[key] == nil, "Duplicate Markdown converter: \(converter.kind)")
             values[key] = converter
         }
-        convertersByType = values
+        convertersByKind = values
     }
 
-    public func converter(for markup: any Markup) -> (any RichMarkdownNodeConverting)? {
-        convertersByType[ObjectIdentifier(type(of: markup))]
+    public func converter(for markup: RichMarkdownNode) -> (any RichMarkdownNodeConverting)? {
+        convertersByKind[markup.kind]
     }
 
     public func registering(_ converter: any RichMarkdownNodeConverting) -> Self {
-        let key = ObjectIdentifier(converter.markupType)
-        precondition(convertersByType[key] == nil, "Duplicate Markdown converter: \(converter.markupType)")
-        return Self(converters: Array(convertersByType.values) + [converter])
+        let key = converter.kind
+        precondition(convertersByKind[key] == nil, "Duplicate Markdown converter: \(converter.kind)")
+        return Self(converters: Array(convertersByKind.values) + [converter])
     }
 
     public func replacing(_ converter: any RichMarkdownNodeConverting) -> Self {
-        let key = ObjectIdentifier(converter.markupType)
-        precondition(convertersByType[key] != nil, "No Markdown converter to replace: \(converter.markupType)")
-        var values = convertersByType
+        let key = converter.kind
+        precondition(convertersByKind[key] != nil, "No Markdown converter to replace: \(converter.kind)")
+        var values = convertersByKind
         values[key] = converter
         return Self(converters: Array(values.values))
     }
@@ -50,6 +47,7 @@ public extension RichMarkdownNodeConverterRegistry {
             RichMarkdownEmphasisConverter(),
             RichMarkdownStrikethroughConverter(),
             RichMarkdownInlineCodeConverter(),
+            RichMarkdownInlineMathConverter(),
             RichMarkdownSoftBreakConverter(),
             RichMarkdownLineBreakConverter(),
             RichMarkdownLinkConverter(),
@@ -59,6 +57,7 @@ public extension RichMarkdownNodeConverterRegistry {
             RichMarkdownListItemConverter(),
             RichMarkdownBlockQuoteConverter(),
             RichMarkdownCodeBlockConverter(),
+            RichMarkdownMathBlockConverter(),
             RichMarkdownThematicBreakConverter(),
             RichMarkdownTableConverter(),
             RichMarkdownTableHeadConverter(),

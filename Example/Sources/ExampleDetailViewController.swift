@@ -15,6 +15,7 @@ final class ExampleDetailViewController: UIViewController, UIScrollViewDelegate 
     }
     private let streamingRenderer = RichContentRenderer()
     private let streamingLayoutEngine = RichTextLayoutEngine()
+    private var documentTask: Task<Void, Never>?
     private var memoryTimer: Timer?
     private var renderedWidth: CGFloat = 0
     private var followsStreamingContent = true
@@ -64,6 +65,11 @@ final class ExampleDetailViewController: UIViewController, UIScrollViewDelegate 
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        if documentTask != nil {
+            documentTask?.cancel()
+            documentTask = nil
+            renderedWidth = 0
+        }
         memoryTimer?.invalidate()
         memoryTimer = nil
         markdownTypewriter.stop()
@@ -77,7 +83,9 @@ final class ExampleDetailViewController: UIViewController, UIScrollViewDelegate 
         let contentWidth = max(0, scrollView.bounds.width - horizontalInset * 2)
         if contentWidth > 0, abs(contentWidth - renderedWidth) > 0.5 {
             renderedWidth = contentWidth
-            if example == .markdownStreaming, let streamingDocument {
+            if example == .longDocument {
+                prepareLongDocument(width: contentWidth)
+            } else if example == .markdownStreaming, let streamingDocument {
                 example.apply(
                     document: streamingDocument,
                     to: richTextView,
@@ -121,9 +129,25 @@ final class ExampleDetailViewController: UIViewController, UIScrollViewDelegate 
         }
     }
 
+    private func prepareLongDocument(width: CGFloat) {
+        documentTask?.cancel()
+        let traits = traitCollection
+        documentTask = Task { [weak self] in
+            guard let layout = await ExampleCase.prepareLongDocument(width: width, traits: traits),
+                  !Task.isCancelled, let self, renderedWidth == width else { return }
+            documentTask = nil
+            richTextView.apply(layout)
+            view.setNeedsLayout()
+        }
+    }
+
     override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
         guard traitCollection.hasDifferentColorAppearance(comparedTo: previousTraitCollection) else { return }
+        if example == .longDocument {
+            if renderedWidth > 0 { prepareLongDocument(width: renderedWidth) }
+            return
+        }
         example.apply(
             to: richTextView,
             constrainedWidth: max(1, renderedWidth),

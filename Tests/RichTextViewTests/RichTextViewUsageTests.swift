@@ -4,6 +4,42 @@ import UIKit
 
 @MainActor
 final class RichTextViewUsageTests: XCTestCase {
+    func testAsyncSubmissionsCoalesceAndTrackReturningWidth() async throws {
+        let engine = RichTextLayoutEngine()
+        let view = RichTextView(frame: CGRect(x: 0, y: 0, width: 320, height: 100), layoutEngine: engine)
+        view.laysOutAsynchronously = false
+        view.setContent(RichContentDocument(id: "old", children: [.paragraph(id: "old-p", text: "old")]))
+        engine.removeAllCachedLayouts()
+        view.laysOutAsynchronously = true
+        view.bounds.size.width = 180
+        for index in 0..<20 {
+            view.setContent(RichContentDocument(id: "doc-\(index)", children: [.paragraph(id: "p", text: "value \(index)")]))
+        }
+        view.bounds.size.width = 320
+        view.layoutSubviews()
+        for _ in 0..<100 where view.currentLayout?.rootElementID != "doc-19" {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(view.currentLayout?.rootElementID, "doc-19")
+        XCTAssertEqual(view.currentLayout?.constrainedSize.width, 320)
+        XCTAssertEqual(engine.cachedLayoutCount, 1)
+    }
+
+    func testApplyingLayoutReplacesSimpleSourceAcrossWidthChanges() throws {
+        let view = makeView()
+        view.text = "old"
+        let other = makeView()
+        other.text = "new"
+        let layout = try XCTUnwrap(other.currentLayout)
+        view.apply(layout)
+        view.bounds.size.width += 50
+        view.layoutSubviews()
+        XCTAssertNil(view.text)
+        XCTAssertTrue(view.currentLayout === layout)
+        XCTAssertTrue(view.currentSnapshot?.root === other.currentSnapshot?.root)
+        XCTAssertEqual(view.sizeThatFits(view.bounds.size), layout.contentSize)
+    }
+
     func testStringEntryPointProducesLayout() {
         let view = makeView()
 
@@ -197,6 +233,42 @@ final class RichTextViewUsageTests: XCTestCase {
         XCTAssertEqual(event?.rects, region.rects)
     }
 
+    func testTableUsesHostLoaderAndInjectedEngine() throws {
+        final class Loader: RichImageLoader {
+            var requests = 0
+            var complete: (@MainActor (UIImage?) -> Void)?
+            func loadImage(for source: RichImageSource, completion: @escaping @MainActor (UIImage?) -> Void) -> RichImageLoadTask? {
+                requests += 1
+                complete = completion
+                return RichImageLoadTask {}
+            }
+        }
+        let loader = Loader()
+        let engine = RichTextLayoutEngine()
+        let host = RichTextView(frame: CGRect(x: 0, y: 0, width: 200, height: 100), layoutEngine: engine, imageLoader: loader)
+        host.laysOutAsynchronously = false
+        let image = RichImageElement(id: "photo", source: RichImageSource(identifier: "remote", image: nil, loadsRemotely: true),
+                                     size: CGSize(width: 16, height: 16), font: .systemFont(ofSize: 14))
+        let cell = RichTableCellElement(id: "cell", alignment: .natural, children: [image])
+        let row = RichTableRowElement(id: "row", cells: [cell])
+        let table = RichTableElement(id: "table", rows: [(row, false)], style: .standard)
+        host.apply(RichElementSnapshot(root: RichContainerElement(id: "root", children: [table])))
+        let canvas = try XCTUnwrap(host.subviews.compactMap { ($0 as? RichTableView)?.canvas }.first)
+        XCTAssertEqual(loader.requests, 1)
+        XCTAssertEqual(engine.cachedLayoutCount, 1)
+        let loaded = try XCTUnwrap(UIImage(systemName: "photo"))
+        let obsolete = try XCTUnwrap(loader.complete)
+        let layout = try XCTUnwrap(host.currentLayout)
+        host.prepareForReuse()
+        host.apply(layout)
+        let replacement = try XCTUnwrap(host.subviews.compactMap { ($0 as? RichTableView)?.canvas }.first)
+        obsolete(loaded)
+        XCTAssertTrue(replacement.loadedImages.isEmpty)
+        loader.complete?(loaded)
+        XCTAssertTrue(replacement.loadedImages["remote"] === loaded)
+        XCTAssertTrue(canvas.loadedImages.isEmpty)
+    }
+
     func testTableCellForwardsActionInHostCoordinates() throws {
         let host = makeView()
         let action = RichAction(.custom("docs", payload: ["id": "v2"]))
@@ -374,32 +446,6 @@ final class RichTextViewUsageTests: XCTestCase {
         XCTAssertNil(firstTable)
         XCTAssertNil(secondTable)
         withExtendedLifetime((firstPage, secondPage)) {}
-    }
-
-    func testHighlightCacheEvictionThemesAndIncrementalStateRelease() throws {
-        let highlighter = RichSyntaxHighlighter(maximumCachedCodeBlocks: 2)
-        let theme = RichCodeHighlightTheme.monokai
-        func highlight(_ code: String, _ id: String = "node", _ style: RichCodeHighlightTheme? = nil) throws -> NSAttributedString {
-            try XCTUnwrap(highlighter.highlight(code: code, language: "swift", nodeID: id, theme: style ?? theme))
-        }
-        let code = "let café = 1"
-        let first = try highlight(code)
-        XCTAssertTrue(try highlight(code, "other") === first)
-        let otherTheme = try highlight(code, "other", .dracula)
-        XCTAssertNotEqual(first.attributes(at: 0, effectiveRange: nil) as NSDictionary,
-                          otherTheme.attributes(at: 0, effectiveRange: nil) as NSDictionary)
-        XCTAssertTrue(try highlight(code) === first)
-        _ = try highlight(code + "0")
-        XCTAssertTrue(try highlight(code) === first)
-        XCTAssertFalse(try highlight(code, "other", .dracula) === otherTheme)
-        highlighter.releaseIncrementalState(for: "node")
-        let next = try highlight(code + "0\nprint(café)")
-        XCTAssertEqual(next.string, code + "0\nprint(café)")
-        NotificationCenter.default.post(name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
-        highlighter.releaseIncrementalState(for: "node")
-        let rebuilt = try highlight(next.string)
-        XCTAssertFalse(rebuilt === next)
-        XCTAssertEqual(rebuilt, next)
     }
 
     func testStreamingReusesUnchangedTilesAndInvalidatesAppearance() throws {

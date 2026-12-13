@@ -118,7 +118,7 @@ final class RichCoreTextLayout: @unchecked Sendable {
             framesetter,
             CFRange(location: 0, length: attributedText.length),
             nil,
-            CGSize(width: width, height: 100_000),
+            CGSize(width: width, height: .greatestFiniteMagnitude),
             nil
         )
         let fullHeight = max(1, ceil(suggested.height))

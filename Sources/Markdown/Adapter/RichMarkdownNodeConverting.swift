@@ -1,7 +1,4 @@
-import Markdown
-#if SWIFT_PACKAGE
 import RichTextView
-#endif
 
 public enum RichMarkdownListKind: Sendable {
     case none
@@ -11,6 +8,7 @@ public enum RichMarkdownListKind: Sendable {
 
 public struct RichMarkdownConversionContext: Sendable {
     public let documentID: String
+    public let streaming: Bool
     public let path: [Int]
     public let textStyle: RichTextStyle
     public let listKind: RichMarkdownListKind
@@ -20,6 +18,7 @@ public struct RichMarkdownConversionContext: Sendable {
     public init(
         documentID: String,
         path: [Int] = [],
+        streaming: Bool = false,
         textStyle: RichTextStyle = RichTextStyle(),
         listKind: RichMarkdownListKind = .none,
         listLevel: Int = 0,
@@ -27,6 +26,7 @@ public struct RichMarkdownConversionContext: Sendable {
     ) {
         self.documentID = documentID
         self.path = path
+        self.streaming = streaming
         self.textStyle = textStyle
         self.listKind = listKind
         self.listLevel = listLevel
@@ -41,6 +41,7 @@ public struct RichMarkdownConversionContext: Sendable {
         Self(
             documentID: documentID,
             path: path + [index],
+            streaming: streaming,
             textStyle: textStyle,
             listKind: listKind,
             listLevel: listLevel,
@@ -57,6 +58,7 @@ public struct RichMarkdownConversionContext: Sendable {
         Self(
             documentID: documentID,
             path: path,
+            streaming: streaming,
             textStyle: textStyle ?? self.textStyle,
             listKind: listKind ?? self.listKind,
             listLevel: listLevel ?? self.listLevel,
@@ -66,15 +68,15 @@ public struct RichMarkdownConversionContext: Sendable {
 }
 
 public protocol RichMarkdownNodeConverting {
-    var markupType: Any.Type { get }
+    var kind: RichMarkdownNode.Kind { get }
 
     func contextForChildren(
-        of markup: any Markup,
+        of markup: RichMarkdownNode,
         context: RichMarkdownConversionContext
     ) -> RichMarkdownConversionContext
 
     func convert(
-        _ markup: any Markup,
+        _ markup: RichMarkdownNode,
         children: [RichContentNode],
         context: RichMarkdownConversionContext
     ) -> [RichContentNode]
@@ -82,7 +84,7 @@ public protocol RichMarkdownNodeConverting {
 
 public extension RichMarkdownNodeConverting {
     func contextForChildren(
-        of markup: any Markup,
+        of markup: RichMarkdownNode,
         context: RichMarkdownConversionContext
     ) -> RichMarkdownConversionContext {
         context

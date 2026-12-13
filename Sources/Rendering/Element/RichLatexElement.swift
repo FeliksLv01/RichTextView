@@ -1,16 +1,15 @@
 import CoreText
 import UIKit
-import iosMath
 
 public final class RichLatexElement: RichTextElement, @unchecked Sendable {
     public let latex: String
     public let isBlock: Bool
     public var size: CGSize { layout.size }
-    let layout: RichLatexLayout
+    let layout: any RichFormulaLayout
     private let fittingLock = NSLock()
     private var fitted: (width: CGFloat, element: RichTextElement)?
 
-    init(id: String, latex: String, isBlock: Bool, layout: RichLatexLayout) {
+    init(id: String, latex: String, isBlock: Bool, layout: any RichFormulaLayout) {
         self.latex = latex
         self.isBlock = isBlock
         self.layout = layout
@@ -29,42 +28,23 @@ public final class RichLatexElement: RichTextElement, @unchecked Sendable {
     }
 }
 
-final class RichLatexLayout: @unchecked Sendable {
-    let size: CGSize
-    let ascent: CGFloat
-    let descent: CGFloat
-    private let color: UIColor
-    private let display: MTMathListDisplay
-    // ponytail: serialize drawing of iosMath's mutable display graph; no shared mutation escapes this object.
-    private let drawLock = NSLock()
-
-    init?(latex: String, pointSize: CGFloat, isBlock: Bool, color: UIColor) {
-        guard let list = MTMathListBuilder.build(from: latex),
-              let font = MTFontManager.fontManager.font(withName: MTFontNameLatinModern, size: pointSize) else { return nil }
-        self.color = color
-        display = MTTypesetter.createLine(for: list, font: font, style: isBlock ? .display : .text)
-        ascent = ceil(display.ascent) + 1
-        descent = ceil(display.descent) + 1
-        size = CGSize(width: ceil(display.width), height: ascent + descent)
-    }
-
-    func draw(in context: CGContext) {
-        drawLock.lock()
-        defer { drawLock.unlock() }
-        display.textColor = color.resolvedColor(with: .current)
-        display.draw(context)
-    }
+public protocol RichFormulaLayout: AnyObject, Sendable {
+    init?(latex: String, pointSize: CGFloat, isBlock: Bool, color: UIColor)
+    var size: CGSize { get }
+    var ascent: CGFloat { get }
+    var descent: CGFloat { get }
+    func draw(in context: CGContext)
 }
 
 final class RichLatexRun: @unchecked Sendable {
     static let attribute = NSAttributedString.Key("io.github.felikslv01.rich-text-view.latex")
-    let layout: RichLatexLayout
+    let layout: any RichFormulaLayout
     let width: CGFloat
     let scale: CGFloat
     var ascent: CGFloat { layout.ascent * scale }
     var descent: CGFloat { layout.descent * scale }
 
-    init(layout: RichLatexLayout, width: CGFloat? = nil) {
+    init(layout: any RichFormulaLayout, width: CGFloat? = nil) {
         self.layout = layout
         self.width = width ?? layout.size.width
         scale = min(1, self.width / max(1, layout.size.width))

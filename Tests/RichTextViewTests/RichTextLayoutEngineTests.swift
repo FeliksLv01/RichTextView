@@ -4,6 +4,55 @@ import XCTest
 @testable import RichTextView
 
 final class RichTextLayoutEngineTests: XCTestCase {
+    func testMathWithoutOptionalModulePreservesSourceDuringStreaming() {
+        let node = RichContentNode(id: "formula", type: .math, content: RichMathContent(latex: "x^2", isBlock: false))
+        let snapshot = RichContentRenderer().render(document: RichContentDocument(id: "doc", children: [node]),
+                                                    constrainedWidth: 240, configuration: .standard, streaming: true).snapshot
+        XCTAssertEqual((snapshot.element(withID: node.id) as? RichTextElement)?.attributedText.string, "x^2")
+    }
+
+    func testTallTextKeepsLastLineBeyondOneHundredThousandPoints() throws {
+        let text = NSAttributedString(string: String(repeating: "x\n", count: 6000) + "end",
+                                      attributes: [.font: UIFont.systemFont(ofSize: 20)])
+        let layout = try XCTUnwrap(RichCoreTextLayout(attributedText: text, constrainedWidth: 120))
+        XCTAssertGreaterThan(layout.size.height, 100_000)
+        XCTAssertEqual(NSMaxRange(try XCTUnwrap(layout.lines.last).range), text.length)
+    }
+
+    func testStreamingReusesOnlyUnmovedUnchangedBlocks() throws {
+        let renderer = RichContentRenderer()
+        let engine = RichTextLayoutEngine()
+        func layout(_ prefix: String, _ tail: String) -> RichTextLayout {
+            let doc = RichContentDocument(id: "stream", children: [
+                .paragraph(id: "first", text: prefix),
+                .paragraph(id: "middle", text: "stable"),
+                .paragraph(id: "last", text: tail)
+            ])
+            let snapshot = renderer.render(document: doc, constrainedWidth: 240, configuration: .standard).snapshot
+            return engine.layout(snapshot: snapshot, constrainedTo: CGSize(width: 240, height: 500))
+        }
+        let initial = layout("start", "a")
+        let appended = layout("start", "ab")
+        XCTAssertTrue(initial.textRunBoxes[1] === appended.textRunBoxes[1])
+        XCTAssertFalse(initial.textRunBoxes[2] === appended.textRunBoxes[2])
+        let shifted = layout("longer prefix", "ab")
+        XCTAssertFalse(shifted.textRunBoxes[1] === appended.textRunBoxes[1])
+        XCTAssertGreaterThan(shifted.textRunBoxes[1].globalRange.location, appended.textRunBoxes[1].globalRange.location)
+    }
+
+    func testConcurrentLayoutAndCacheInvalidation() {
+        let engine = RichTextLayoutEngine(cacheCapacity: 4)
+        DispatchQueue.concurrentPerform(iterations: 120) { i in
+            let value = "revision \(i)"
+            let text = RichTextElement(id: "text", attributedText: NSAttributedString(string: value))
+            let snapshot = RichElementSnapshot(root: RichContainerElement(id: "root", children: [text]))
+            if i % 11 == 0 { engine.removeAllCachedLayouts() }
+            let result = engine.layout(snapshot: snapshot, constrainedTo: CGSize(width: 160 + i % 6, height: 100))
+            XCTAssertEqual(result.textRunBoxes.first?.text.string, value)
+        }
+        XCTAssertLessThanOrEqual(engine.cachedLayoutCount, 4)
+    }
+
     func testDrawingBandsPreservePaintOrderAndDeduplicateSpanningRuns() {
         let size = CGSize(width: 100, height: 4_096)
         let boxes = [(600, 30), (10, 1_800), (3_000, 100), (490, 180)].enumerated().map { index, interval in
@@ -63,18 +112,6 @@ final class RichTextLayoutEngineTests: XCTestCase {
             _ = RichCoreTextLayout(attributedText: prefix.attributedText, constrainedWidth: size.width)
         }
         XCTAssertNil(weakImage)
-    }
-
-    func testInlineAndFittedLatexSkipCache() throws {
-        let engine = RichTextLayoutEngine()
-        for isBlock in [false, true] {
-            let math = try XCTUnwrap(RichLatexLayout(latex: "x", pointSize: 16, isBlock: isBlock, color: .black))
-            let latex = RichLatexElement(id: "latex", latex: "x", isBlock: isBlock, layout: math)
-            let snapshot = RichElementSnapshot(root: RichContainerElement(id: "root", children: [latex]))
-            let layout = engine.layout(snapshot: snapshot, constrainedTo: CGSize(width: 200, height: 80))
-            XCTAssertEqual(layout.textRunBoxes.count, 1)
-            XCTAssertEqual(engine.cachedLayoutCount, 0)
-        }
     }
 
     func testFlushedInlineRunBoxUsesFirstElementID() {

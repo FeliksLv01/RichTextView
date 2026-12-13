@@ -1,39 +1,36 @@
-import Markdown
-#if SWIFT_PACKAGE
 import RichTextView
-#endif
 
 public final class RichMarkdownTextConverter: RichMarkdownNodeConverting {
-    public let markupType: Any.Type = Text.self
+    public let kind: RichMarkdownNode.Kind = .text
     public init() {}
 
     public func convert(
-        _ markup: any Markup,
+        _ markup: RichMarkdownNode,
         children: [RichContentNode],
         context: RichMarkdownConversionContext
     ) -> [RichContentNode] {
-        guard let text = markup as? Text else { return [] }
+        guard case .inline(.text(let text)) = markup else { return [] }
         return [RichContentNode(
             id: context.nodeID,
             type: .text,
-            content: RichTextContent(text: text.string, style: context.textStyle)
+            content: RichTextContent(text: text, style: context.textStyle)
         )]
     }
 }
 
 public final class RichMarkdownStrongConverter: RichMarkdownNodeConverting {
-    public let markupType: Any.Type = Strong.self
+    public let kind: RichMarkdownNode.Kind = .strong
     public init() {}
 
     public func contextForChildren(
-        of markup: any Markup,
+        of markup: RichMarkdownNode,
         context: RichMarkdownConversionContext
     ) -> RichMarkdownConversionContext {
         context.replacing(textStyle: context.textStyle.replacing(bold: true))
     }
 
     public func convert(
-        _ markup: any Markup,
+        _ markup: RichMarkdownNode,
         children: [RichContentNode],
         context: RichMarkdownConversionContext
     ) -> [RichContentNode] {
@@ -42,18 +39,18 @@ public final class RichMarkdownStrongConverter: RichMarkdownNodeConverting {
 }
 
 public final class RichMarkdownEmphasisConverter: RichMarkdownNodeConverting {
-    public let markupType: Any.Type = Emphasis.self
+    public let kind: RichMarkdownNode.Kind = .emphasis
     public init() {}
 
     public func contextForChildren(
-        of markup: any Markup,
+        of markup: RichMarkdownNode,
         context: RichMarkdownConversionContext
     ) -> RichMarkdownConversionContext {
         context.replacing(textStyle: context.textStyle.replacing(italic: true))
     }
 
     public func convert(
-        _ markup: any Markup,
+        _ markup: RichMarkdownNode,
         children: [RichContentNode],
         context: RichMarkdownConversionContext
     ) -> [RichContentNode] {
@@ -62,18 +59,18 @@ public final class RichMarkdownEmphasisConverter: RichMarkdownNodeConverting {
 }
 
 public final class RichMarkdownStrikethroughConverter: RichMarkdownNodeConverting {
-    public let markupType: Any.Type = Strikethrough.self
+    public let kind: RichMarkdownNode.Kind = .strikethrough
     public init() {}
 
     public func contextForChildren(
-        of markup: any Markup,
+        of markup: RichMarkdownNode,
         context: RichMarkdownConversionContext
     ) -> RichMarkdownConversionContext {
         context.replacing(textStyle: context.textStyle.replacing(strikethrough: true))
     }
 
     public func convert(
-        _ markup: any Markup,
+        _ markup: RichMarkdownNode,
         children: [RichContentNode],
         context: RichMarkdownConversionContext
     ) -> [RichContentNode] {
@@ -81,28 +78,44 @@ public final class RichMarkdownStrikethroughConverter: RichMarkdownNodeConvertin
     }
 }
 
-public final class RichMarkdownInlineCodeConverter: RichMarkdownNodeConverting {
-    public let markupType: Any.Type = InlineCode.self
+public final class RichMarkdownInlineMathConverter: RichMarkdownNodeConverting {
+    public let kind: RichMarkdownNode.Kind = .inlineMath
+
     public init() {}
 
     public func convert(
-        _ markup: any Markup,
+        _ markup: RichMarkdownNode,
         children: [RichContentNode],
         context: RichMarkdownConversionContext
     ) -> [RichContentNode] {
-        guard let code = markup as? InlineCode else { return [] }
-        if code.code.hasPrefix("richmath:") {
-            return [RichContentNode(
-                id: context.nodeID,
-                type: .math,
-                content: RichMathContent(latex: String(code.code.dropFirst(9)), isBlock: false)
-            )]
+        guard case .inline(.math(let math)) = markup else { return [] }
+        return [RichContentNode(
+            id: context.nodeID,
+            type: .math,
+            content: RichMathContent(latex: math, isBlock: false)
+        )]
+    }
+}
+
+public final class RichMarkdownInlineCodeConverter: RichMarkdownNodeConverting {
+    public let kind: RichMarkdownNode.Kind = .inlineCode
+    public init() {}
+
+    public func convert(
+        _ markup: RichMarkdownNode,
+        children: [RichContentNode],
+        context: RichMarkdownConversionContext
+    ) -> [RichContentNode] {
+        let code: String
+        switch markup {
+        case .inline(.code(let value)), .inline(.symbol(let value)): code = value
+        default: return []
         }
         return [RichContentNode(
             id: context.nodeID,
             type: .text,
             content: RichTextContent(
-                text: code.code,
+                text: code,
                 style: context.textStyle.replacing(code: true)
             )
         )]
@@ -110,11 +123,11 @@ public final class RichMarkdownInlineCodeConverter: RichMarkdownNodeConverting {
 }
 
 public final class RichMarkdownSoftBreakConverter: RichMarkdownNodeConverting {
-    public let markupType: Any.Type = SoftBreak.self
+    public let kind: RichMarkdownNode.Kind = .softBreak
     public init() {}
 
     public func convert(
-        _ markup: any Markup,
+        _ markup: RichMarkdownNode,
         children: [RichContentNode],
         context: RichMarkdownConversionContext
     ) -> [RichContentNode] {
@@ -127,11 +140,11 @@ public final class RichMarkdownSoftBreakConverter: RichMarkdownNodeConverting {
 }
 
 public final class RichMarkdownLineBreakConverter: RichMarkdownNodeConverting {
-    public let markupType: Any.Type = LineBreak.self
+    public let kind: RichMarkdownNode.Kind = .lineBreak
     public init() {}
 
     public func convert(
-        _ markup: any Markup,
+        _ markup: RichMarkdownNode,
         children: [RichContentNode],
         context: RichMarkdownConversionContext
     ) -> [RichContentNode] {

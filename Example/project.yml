@@ -19,6 +19,10 @@ targets:
         product: RichTextView
       - package: RichTextView
         product: RichTextViewMarkdown
+      - package: RichTextView
+        product: RichTextViewHighlighting
+      - package: RichTextView
+        product: RichTextViewMath
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: io.github.felikslv01.RichTextViewExample

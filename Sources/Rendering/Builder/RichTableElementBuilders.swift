@@ -52,14 +52,34 @@ public final class RichTableElementBuilder: RichContentElementBuilding {
         }.flatMap { $0 }
         let directRows = children.compactMap { ($0 as? RichTableRowElement).map { ($0, false) } }
         let rows = sectionRows + directRows
+        guard rows.contains(where: { !$0.0.cells.isEmpty }) else { return nil }
+        return RichTableElement(id: node.id, rows: rows, style: context.configuration.tableStyle)
+    }
+}
+
+final class RichTableElement: RichElement, @unchecked Sendable {
+    let rows: [(RichTableRowElement, Bool)]
+    let style: RichTableStyle
+    private let lock = NSLock()
+    private weak var lastEngine: RichTextLayoutEngine?
+    private weak var lastAttachment: RichAttachmentElement?
+    private var lastWidth: CGFloat = 0
+
+    init(id: String, rows: [(RichTableRowElement, Bool)], style: RichTableStyle) {
+        self.rows = rows
+        self.style = style
+        super.init(id: id, display: .block)
+    }
+
+    func resolve(width: CGFloat, engine: RichTextLayoutEngine) -> RichAttachmentElement? {
+        if let cached = lock.withLock({ lastEngine === engine && lastWidth == width ? lastAttachment : nil }) {
+            return cached
+        }
         guard let model = RichTableLayoutBuilder.make(
-            id: node.id,
-            rows: rows,
-            constrainedWidth: context.constrainedWidth,
-            style: context.configuration.tableStyle
-        ) else { return nil }
-        return RichAttachmentElement(
-            id: node.id,
+            id: id, rows: rows, constrainedWidth: width, style: style, engine: engine
+        ), !RichTextLayoutEngine.shouldCancel else { return nil }
+        let attachment = RichAttachmentElement(
+            id: id,
             metrics: RichAttachmentMetrics(size: model.viewportSize, verticalAlignment: .top),
             reuseIdentifier: RichTableViewProvider.reuseIdentifier,
             provider: RichTableViewProvider(model: model),
@@ -67,6 +87,12 @@ public final class RichTableElementBuilder: RichContentElementBuilding {
             isSelectable: true,
             display: .block
         )
+        lock.withLock {
+            lastWidth = width
+            lastEngine = engine
+            lastAttachment = attachment
+        }
+        return attachment
     }
 }
 

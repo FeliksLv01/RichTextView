@@ -18,6 +18,9 @@ public final class RichTextLayoutEngine: @unchecked Sendable {
         let maximumNumberOfLines: Int
         let lineBreakMode: NSLineBreakMode
         var lastAccess: UInt64
+        // Never extend the lifetime of a document or its interactive regions.
+        weak var block: RichContainerElement?
+        weak var run: RichTextRunBox?
     }
 
     private struct LocalSegment {
@@ -75,6 +78,18 @@ public final class RichTextLayoutEngine: @unchecked Sendable {
         return slots.count
     }
 
+    // Only asynchronous requests are interruptible. Synchronous callers always get a complete layout.
+    @TaskLocal private static var interruptible = false
+    static var shouldCancel: Bool { interruptible && Task.isCancelled }
+
+    func layoutUnlessCancelled(snapshot: RichElementSnapshot, constrainedTo size: CGSize) async -> RichTextLayout? {
+        guard !Task.isCancelled else { return nil }
+        return Self.$interruptible.withValue(true) {
+            let result = layout(snapshot: snapshot, constrainedTo: size)
+            return Task.isCancelled ? nil : result
+        }
+    }
+
     public func layout(
         snapshot: RichElementSnapshot,
         constrainedTo constrainedSize: CGSize
@@ -87,11 +102,9 @@ public final class RichTextLayoutEngine: @unchecked Sendable {
         constrainedTo constrainedSize: CGSize,
         cachesLayouts: Bool
     ) -> RichTextLayout {
-        lock.lock()
-        defer { lock.unlock() }
         let width = max(0, constrainedSize.width)
-        guard width > 0 else {
-            return RichTextLayout(
+        func emptyLayout() -> RichTextLayout {
+            RichTextLayout(
                 rootElementID: snapshot.root.id,
                 constrainedSize: constrainedSize,
                 contentSize: .zero,
@@ -99,22 +112,25 @@ public final class RichTextLayoutEngine: @unchecked Sendable {
                 lines: []
             )
         }
+        guard width > 0, !Self.shouldCancel else { return emptyLayout() }
 
         let root = snapshot.root
         var state = LayoutState(rootID: root.id, width: width, cachesLayouts: cachesLayouts)
         layoutContainer(root, state: &state, isRoot: true)
+        guard !Self.shouldCancel else { return emptyLayout() }
         state.flushInline(using: self)
+        guard !Self.shouldCancel else { return emptyLayout() }
 
         let height = ceil(state.cursorY)
-        let result = RichTextLayout(
+        return RichTextLayout(
             rootElementID: snapshot.root.id,
             constrainedSize: constrainedSize,
             contentSize: CGSize(width: ceil(state.maximumWidth), height: height),
             runBoxes: state.runBoxes,
             lines: state.lines,
-            codeBlockTextByID: state.codeBlockTextByID
+            codeBlockTextByID: state.codeBlockTextByID,
+            snapshot: snapshot
         )
-        return result
     }
 
     public func removeAllCachedLayouts() {
@@ -140,8 +156,14 @@ public final class RichTextLayoutEngine: @unchecked Sendable {
         if !isRoot, canFlattenAsInline(container, width: state.width), container.contentInsets == .zero,
            container.decoration == nil {
             state.flushInline(using: self)
+            if let run = reusableRun(for: container, state: state) {
+                state.append(run)
+                state.globalTextLocation += run.globalRange.length + 1
+                state.cursorY += max(0, container.spacing)
+                return
+            }
             let content = makeInlineContent(from: container)
-            state.appendTextBlock(content, spacing: container.spacing, using: self)
+            state.appendTextBlock(content, spacing: container.spacing, using: self, block: container)
             return
         }
 
@@ -155,6 +177,7 @@ public final class RichTextLayoutEngine: @unchecked Sendable {
 
         var appendedBlock = false
         for child in container.children {
+            if Self.shouldCancel { return }
             if child.display == .inline {
                 if let latex = child as? RichLatexElement, latex.size.width > state.width {
                     state.flushInline(using: self)
@@ -232,7 +255,14 @@ public final class RichTextLayoutEngine: @unchecked Sendable {
     }
 
     private func layoutBlock(_ element: RichElement, state: inout LayoutState) {
+        if Self.shouldCancel { return }
         switch element {
+        case let code as RichCodeBlockElement:
+            layoutContainer(code.resolve(width: state.width), state: &state, isRoot: false)
+        case let table as RichTableElement:
+            if let attachment = table.resolve(width: state.width, engine: self) {
+                layoutBlock(attachment, state: &state)
+            }
         case let container as RichContainerElement:
             layoutContainer(container, state: &state, isRoot: false)
         case let latex as RichLatexElement:
@@ -329,33 +359,65 @@ public final class RichTextLayoutEngine: @unchecked Sendable {
         return builder.content(id: element.id)
     }
 
+    private func slot(rootID: String, id: String, width: CGFloat) -> Slot {
+        Slot(rootID: rootID, id: id, widthPx: Int((min(width, 100_000) * widthScale).rounded()))
+    }
+
+    private func reusableRun(for block: RichContainerElement, state: LayoutState) -> RichTextRunBox? {
+        guard state.cachesLayouts else { return nil }
+        let key = slot(rootID: state.rootID, id: block.id, width: state.width)
+        return lock.withLock {
+            guard let entry = slots[key], entry.width == state.width, entry.block === block,
+                  let run = entry.run, run.globalRange.location == state.globalTextLocation,
+                  run.frame.origin == CGPoint(x: state.originX, y: state.cursorY) else { return nil }
+            access &+= 1
+            slots[key]?.lastAccess = access
+            return run
+        }
+    }
+
+    private func remember(_ run: RichTextRunBox, for block: RichContainerElement, rootID: String, width: CGFloat) {
+        let key = slot(rootID: rootID, id: block.id, width: width)
+        lock.withLock {
+            guard slots[key]?.layout === run.layout else { return }
+            slots[key]?.block = block
+            slots[key]?.run = run
+        }
+    }
+
     private func textLayout(for content: InlineContent, rootID: String, width: CGFloat, cachesLayouts: Bool) -> RichCoreTextLayout? {
-        // The same engine can serve main-thread measurement and background layout.
-        // Exact width below also protects wrap boundaries within one pixel slot.
-        let key = cachesLayouts ? Slot(rootID: rootID, id: content.id, widthPx: Int((min(width, 100_000) * widthScale).rounded())) : nil
+        let key = cachesLayouts ? slot(rootID: rootID, id: content.id, width: width) : nil
         if let key {
-            if content.isCacheable {
-                access &+= 1
-                if var cached = slots[key], cached.width == width,
-                   cached.signature == content.signature,
-                   cached.maximumNumberOfLines == content.maximumNumberOfLines,
-                   cached.lineBreakMode == content.lineBreakMode,
-                   cached.text.isEqual(to: content.text) {
-                    cached.lastAccess = access
-                    slots[key] = cached
-                    return cached.layout
+            if !content.isCacheable {
+                lock.withLock {
+                    if let prior = slots.removeValue(forKey: key) { cachedCost -= prior.estimatedCost }
                 }
+            } else if let cached = lock.withLock({ slots[key] }),
+                      cached.width == width, cached.signature == content.signature,
+                      cached.maximumNumberOfLines == content.maximumNumberOfLines,
+                      cached.lineBreakMode == content.lineBreakMode,
+                      cached.text.isEqual(to: content.text) {
+                lock.withLock {
+                    guard slots[key]?.layout === cached.layout else { return }
+                    access &+= 1
+                    slots[key]?.lastAccess = access
+                }
+                return cached.layout
             }
-            if let prior = slots.removeValue(forKey: key) { cachedCost -= prior.estimatedCost }
         }
 
-        guard let layout = RichCoreTextLayout(
+        guard !Self.shouldCancel, let layout = RichCoreTextLayout(
             attributedText: content.text,
             constrainedWidth: width,
             maximumNumberOfLines: content.maximumNumberOfLines,
             lineBreakMode: content.lineBreakMode
         ) else { return nil }
-        guard let key, content.isCacheable else { return layout }
+        guard let key, content.isCacheable, !Self.shouldCancel else { return layout }
+        lock.lock()
+        defer { lock.unlock() }
+        // Another layout may have populated this slot while CoreText was running.
+        if let prior = slots.removeValue(forKey: key) { cachedCost -= prior.estimatedCost }
+        access &+= 1
         let cached = CachedTextLayout(
             layout: layout,
             width: width,
@@ -397,6 +459,7 @@ public final class RichTextLayoutEngine: @unchecked Sendable {
         }
 
         mutating func append(_ element: RichElement) {
+            if RichTextLayoutEngine.shouldCancel { return }
             hasher.combine(element.id)
             let action = (element as? RichActionElement)?.action
             switch element {
@@ -499,7 +562,10 @@ public final class RichTextLayoutEngine: @unchecked Sendable {
                 hasher.combine(metrics.padding.bottom)
                 hasher.combine(metrics.padding.right)
             case let container as RichContainerElement:
-                container.children.forEach { append($0) }
+                for child in container.children {
+                    if RichTextLayoutEngine.shouldCancel { return }
+                    append(child)
+                }
             default:
                 assertionFailure("Only inline text and image elements may be flattened")
             }
@@ -561,7 +627,7 @@ public final class RichTextLayoutEngine: @unchecked Sendable {
         }
 
         mutating func flushInline(using engine: RichTextLayoutEngine) {
-            guard let first = inlineElements.first else { return }
+            guard !RichTextLayoutEngine.shouldCancel, let first = inlineElements.first else { return }
             var builder = InlineBuilder()
             inlineElements.forEach { builder.append($0) }
             appendTextBlock(builder.content(id: first.id), spacing: 0, using: engine)
@@ -571,7 +637,8 @@ public final class RichTextLayoutEngine: @unchecked Sendable {
         mutating func appendTextBlock(
             _ content: InlineContent,
             spacing: CGFloat,
-            using engine: RichTextLayoutEngine
+            using engine: RichTextLayoutEngine,
+            block: RichContainerElement? = nil
         ) {
             guard content.text.length > 0,
                   let layout = engine.textLayout(for: content, rootID: rootID, width: width, cachesLayouts: cachesLayouts) else { return }
@@ -602,6 +669,9 @@ public final class RichTextLayoutEngine: @unchecked Sendable {
                 globalRange: globalRange
             )
             append(runBox)
+            if let block, cachesLayouts, content.isCacheable, content.attachments.isEmpty, !RichTextLayoutEngine.shouldCancel {
+                engine.remember(runBox, for: block, rootID: rootID, width: width)
+            }
             for attachment in content.attachments {
                 guard let localFrame = layout.inlineRunRect(
                     at: attachment.range.location

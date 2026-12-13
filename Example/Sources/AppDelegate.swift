@@ -1,4 +1,6 @@
 import RichTextView
+import RichTextViewMath
+import RichTextViewHighlighting
 import UIKit
 
 @main
@@ -7,6 +9,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
+        RichLatexElementBuilder.useBuiltIn()
         RichCodeBlockHighlighting.useBuiltIn(theme: .github)
         return true
     }

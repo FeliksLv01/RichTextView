@@ -1,7 +1,16 @@
 import UIKit
 
 public final class RichLatexElementBuilder: RichContentElementBuilding {
-    public let inputs = false
+    private static let registrationLock = NSLock()
+    private static var registeredType: (any RichFormulaLayout.Type)?
+    private let layoutType: (any RichFormulaLayout.Type)?
+    public var inputs: ObjectIdentifier? { layoutType.map(ObjectIdentifier.init) }
+
+    /// Applies to newly created builders. Pass nil to render the LaTeX source as text.
+    public static func register(_ type: (any RichFormulaLayout.Type)?) {
+        registrationLock.withLock { registeredType = type }
+    }
+
     public let nodeType = RichContentNodeType.math
     private struct Key: Hashable {
         let latex: String
@@ -10,10 +19,12 @@ public final class RichLatexElementBuilder: RichContentElementBuilding {
         let color: UIColor
     }
     private let lock = NSLock()
-    private var layouts: [Key: RichLatexLayout] = [:]
+    private var layouts: [Key: any RichFormulaLayout] = [:]
     private var order: [Key] = []
 
-    public init() {}
+    public init() {
+        layoutType = Self.registrationLock.withLock { Self.registeredType }
+    }
 
     public func build(node: RichContentNode, children: [RichElement], context: RichContentRenderContext) -> RichElement? {
         guard let content = node.content(as: RichMathContent.self) else { return nil }
@@ -24,7 +35,7 @@ public final class RichLatexElementBuilder: RichContentElementBuilding {
         if let layout = layouts[key] {
             return RichLatexElement(id: node.id, latex: key.latex, isBlock: key.isBlock, layout: layout)
         }
-        let exact = RichLatexLayout(latex: key.latex, pointSize: key.pointSize, isBlock: key.isBlock, color: key.color)
+        let exact = layoutType?.init(latex: key.latex, pointSize: key.pointSize, isBlock: key.isBlock, color: key.color)
         if let layout = exact {
             if order.count == 512 {
                 let removed = order.removeFirst()
@@ -35,7 +46,7 @@ public final class RichLatexElementBuilder: RichContentElementBuilding {
             return RichLatexElement(id: node.id, latex: key.latex, isBlock: key.isBlock, layout: layout)
         }
         return RichTextElement(id: node.id,
-            attributedText: NSAttributedString(string: context.streaming ? "" : content.latex,
+            attributedText: NSAttributedString(string: context.streaming && layoutType != nil ? "" : content.latex,
                 attributes: [.font: context.configuration.font, .foregroundColor: context.configuration.textColor]),
             display: content.isBlock ? .block : .inline)
     }

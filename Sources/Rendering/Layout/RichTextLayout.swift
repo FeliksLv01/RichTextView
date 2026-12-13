@@ -37,6 +37,8 @@ public final class RichTextLayout: Sendable {
         return indices
     }
 
+    let remoteImageSources: [String: RichImageSource]
+    let snapshot: RichElementSnapshot?
     let codeBlockTextByID: [String: String]
 
     public convenience init(
@@ -56,8 +58,10 @@ public final class RichTextLayout: Sendable {
         contentSize: CGSize,
         runBoxes: [RichRunBox],
         lines: [RichLineBox],
-        codeBlockTextByID: [String: String]
+        codeBlockTextByID: [String: String],
+        snapshot: RichElementSnapshot? = nil
     ) {
+        self.snapshot = snapshot
         self.codeBlockTextByID = codeBlockTextByID
         self.rootElementID = rootElementID
         self.constrainedSize = constrainedSize
@@ -90,6 +94,20 @@ public final class RichTextLayout: Sendable {
             return []
         }
         self.lines = lines
+        var sources: [String: RichImageSource] = [:]
+        func collect(_ element: RichElement) {
+            if let image = element as? RichImageElement, image.source.loadsRemotely {
+                sources[image.source.identifier] = image.source
+            }
+            element.children.forEach(collect)
+        }
+        if let snapshot { collect(snapshot.root) }
+        for box in attachmentRunBoxes {
+            if let table = box.element.provider as? RichTableViewProvider {
+                sources.merge(table.model.remoteImageSources) { existing, _ in existing }
+            }
+        }
+        remoteImageSources = sources
     }
 
     func interactiveRegion(at point: CGPoint) -> RichInteractiveRegion? {

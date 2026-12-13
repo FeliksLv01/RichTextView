@@ -27,40 +27,63 @@ networking, or image-cache dependencies.
 Sources
 ├── Core        Unified node-tree model and transforms
 ├── Rendering   Node builders, CoreText layout, drawing, views, and interaction
-└── Markdown    Optional input path from swift-markdown AST to the node tree
+├── Markdown    Optional input path from MarkdownSyntax AST to the node tree
+├── Highlighting  Optional Tree-sitter syntax highlighting
+└── Math        Optional iosMath typesetting
 ```
 
-## Swift Package Manager
+## Installation
 
-Add this repository and link the `RichTextView` product. It contains the node
-tree and renderer without linking the Markdown binary.
+RichTextView 0.3.0 supports iOS 15 and later. Use Swift Package Manager with
+a Swift 6.2 or newer toolchain. In Xcode, add
+`https://github.com/FeliksLv01/RichTextView.git` and link the products you need.
+For a package manifest, add the following dependency.
 
 ```swift
-import RichTextView
+.package(url: "https://github.com/FeliksLv01/RichTextView.git", .upToNextMinor(from: "0.3.0"))
 ```
 
-To parse Markdown, also link and import the `RichTextViewMarkdown` product:
+Import each module by its product name.
 
-```swift
-import RichTextView
-import RichTextViewMarkdown
-```
+| Feature | SwiftPM product |
+| --- | --- |
+| UIKit rendering | `RichTextView` |
+| Markdown input | `RichTextViewMarkdown` |
+| Swift syntax highlighting | `RichTextViewHighlighting` |
+| LaTeX typesetting | `RichTextViewMath` |
 
-## CocoaPods
-
-```ruby
-pod 'RichTextView', :git => 'https://github.com/FeliksLv01/RichTextView.git', :tag => '0.2.0'
-```
-
-Add the Markdown input adapter only when needed:
-
-```ruby
-pod 'RichTextView/Markdown', :git => 'https://github.com/FeliksLv01/RichTextView.git', :tag => '0.2.0'
-```
-
-The parser, syntax highlighting, and math renderer consume pinned static
+The Markdown adapter uses [MarkdownSyntax 0.1.0](https://github.com/FeliksLv01/MarkdownSyntax/tree/0.1.0)
+through SwiftPM. It recognizes math nodes and requires double tildes for strikethrough.
+The optional highlighting and math products use pinned static
 XCFrameworks from [RichTextViewBinaries](https://github.com/FeliksLv01/RichTextViewBinaries).
-Math fonts are embedded in the binary; consumers do not need a separate font bundle.
+Math fonts are embedded in the binary. The core product links none of these libraries.
+
+### Migrating from 0.2.0
+
+CocoaPods support ended in 0.3.0. Move the dependency to SwiftPM and remove
+the old pod before linking the products above.
+
+For built-in highlighting and LaTeX, add the matching products above. With
+SwiftPM, import the modules before using their extensions. Register the
+features at app launch before creating any renderers or builder registries.
+
+```swift
+import RichTextView
+import RichTextViewHighlighting
+import RichTextViewMath
+
+// In application(_:didFinishLaunchingWithOptions:)
+RichCodeBlockHighlighting.useBuiltIn(theme: .github)
+RichLatexElementBuilder.useBuiltIn()
+```
+
+Without these registrations, code blocks use plain styling and formulas show
+their LaTeX source. Custom highlighters can still register with the core API.
+
+`RichElement` is now closed to external subclassing. Use a custom node builder
+that returns supported elements or an attachment provider. Code blocks and
+tables resolve their geometry during layout. Inspect the resulting layout's
+run boxes for attachments and actions.
 
 ## Render a node tree
 
@@ -82,6 +105,12 @@ For simple labels, `RichTextView` also accepts `String` and
 `NSAttributedString` directly.
 
 ## Markdown input adapter
+
+String-based calls to `RichMarkdownParser` stay the same. For pre-parsed input,
+pass a `MarkdownSyntax.MarkdownDocument`. Custom converters now declare a
+`RichMarkdownNode.Kind` and receive a `RichMarkdownNode` in place of the old
+`markupType` and `Markup` APIs. DocC block directives are treated as ordinary
+Markdown.
 
 Markdown is normalized into the same node tree before rendering:
 
@@ -121,8 +150,9 @@ loads and caches HTTPS image data, then refreshes only the image display.
 Text nodes accept semantic or CSS-style foreground and background colors.
 Markdown inline code receives the configured `codeBackgroundColor`, while
 fenced code blocks use independent text, background, inset, and corner-radius
-tokens. Fenced code preserves source lines and scrolls horizontally when a line
-exceeds the viewport; a language header provides a direct Copy action. Hosts can
+tokens. Fenced code wraps and collapses after 15 lines by default. Set
+`codeBlockOverflowBehavior` to `.horizontalScroll` for horizontal scrolling.
+A language header provides a direct Copy action. Hosts can
 provide cached syntax-highlighted attributed text through
 `codeBlockPresentation`. RichTextView also exposes one global
 `RichCodeBlockHighlightingPlugin` slot for a custom reusable implementation.
@@ -183,14 +213,12 @@ func update(source: String, width: CGFloat, isComplete: Bool) {
         configuration: .standard, streaming: !isComplete).snapshot
     let layout = engine.layout(snapshot: snapshot,
         constrainedTo: CGSize(width: width, height: .greatestFiniteMagnitude))
-    richTextView.apply(snapshot, layout: layout)
+    richTextView.apply(layout)
 }
 ```
 
-During streaming, a display-only preview closes unfinished groups and environments
-so complete rows can appear before `\end{cases}` arrives. If the preview still
-cannot be parsed, the preceding valid formula remains visible. The original
-source is unchanged, and final invalid input falls back to readable source.
+With iosMath enabled, an invalid partial formula is hidden during streaming.
+Final invalid input falls back to readable source.
 See **LaTeX formulas → Replay** in the Example app for a 20 ms character stream.
 
 ## Custom nodes
@@ -221,7 +249,9 @@ content, children, builder/resolver inputs, width, traits and configuration
 are unchanged. No caller-managed revision or separate cache key is required.
 
 `RichTextView` and table cells share a bounded layout cache. Each document root, block ID,
-and pixel width identify one slot. Streaming updates replace the entry in that slot. A view up
+and pixel width identify one slot. Streaming updates replace the entry in that slot.
+Unchanged text blocks can reuse their run boxes while their position and global
+text range remain stable. Tables use the same engine as the host. A view up
 to 1,024 points in both dimensions keeps its bitmap until the replacement is
 ready. Larger views use Core Animation tiles and invalidate the changed suffix.
 Call `prepareForReuse()` to discard the displayed content immediately.

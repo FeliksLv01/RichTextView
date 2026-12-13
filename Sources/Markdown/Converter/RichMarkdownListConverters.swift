@@ -1,25 +1,22 @@
-import Markdown
-#if SWIFT_PACKAGE
 import RichTextView
-#endif
 
 public final class RichMarkdownOrderedListConverter: RichMarkdownNodeConverting {
-    public let markupType: Any.Type = OrderedList.self
+    public let kind: RichMarkdownNode.Kind = .orderedList
     public init() {}
 
     public func contextForChildren(
-        of markup: any Markup,
+        of markup: RichMarkdownNode,
         context: RichMarkdownConversionContext
     ) -> RichMarkdownConversionContext {
-        guard let list = markup as? OrderedList else { return context }
+        guard case .block(.list(let start?, _)) = markup else { return context }
         return context.replacing(
-            listKind: .ordered(start: Int(list.startIndex)),
+            listKind: .ordered(start: start),
             listLevel: context.listLevel + 1
         )
     }
 
     public func convert(
-        _ markup: any Markup,
+        _ markup: RichMarkdownNode,
         children: [RichContentNode],
         context: RichMarkdownConversionContext
     ) -> [RichContentNode] {
@@ -28,18 +25,18 @@ public final class RichMarkdownOrderedListConverter: RichMarkdownNodeConverting 
 }
 
 public final class RichMarkdownUnorderedListConverter: RichMarkdownNodeConverting {
-    public let markupType: Any.Type = UnorderedList.self
+    public let kind: RichMarkdownNode.Kind = .unorderedList
     public init() {}
 
     public func contextForChildren(
-        of markup: any Markup,
+        of markup: RichMarkdownNode,
         context: RichMarkdownConversionContext
     ) -> RichMarkdownConversionContext {
         context.replacing(listKind: .unordered, listLevel: context.listLevel + 1)
     }
 
     public func convert(
-        _ markup: any Markup,
+        _ markup: RichMarkdownNode,
         children: [RichContentNode],
         context: RichMarkdownConversionContext
     ) -> [RichContentNode] {
@@ -48,11 +45,11 @@ public final class RichMarkdownUnorderedListConverter: RichMarkdownNodeConvertin
 }
 
 public final class RichMarkdownListItemConverter: RichMarkdownNodeConverting {
-    public let markupType: Any.Type = ListItem.self
+    public let kind: RichMarkdownNode.Kind = .listItem
     public init() {}
 
     public func convert(
-        _ markup: any Markup,
+        _ markup: RichMarkdownNode,
         children: [RichContentNode],
         context: RichMarkdownConversionContext
     ) -> [RichContentNode] {
@@ -61,7 +58,7 @@ public final class RichMarkdownListItemConverter: RichMarkdownNodeConverting {
         switch context.listKind {
         case .ordered(let start):
             nodeType = .numberedList
-            index = start + markup.indexInParent
+            index = start + (context.path.last ?? 0)
         case .unordered:
             nodeType = .bulletedList
             index = nil

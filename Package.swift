@@ -8,14 +8,14 @@ let package = Package(
     platforms: [.iOS(.v15)],
     products: [
         .library(name: "RichTextView", targets: ["RichTextView"]),
+        .library(name: "RichTextViewHighlighting", targets: ["RichTextViewHighlighting"]),
+        .library(name: "RichTextViewMath", targets: ["RichTextViewMath"]),
         .library(name: "RichTextViewMarkdown", targets: ["RichTextViewMarkdown"])
     ],
+    dependencies: [
+        .package(url: "https://github.com/FeliksLv01/MarkdownSyntax.git", .upToNextMinor(from: "0.1.0"))
+    ],
     targets: [
-        .binaryTarget(
-            name: "Markdown",
-            url: "https://github.com/FeliksLv01/RichTextViewBinaries/releases/download/swift-markdown-0.8.0-patch.1/Markdown.xcframework.zip",
-            checksum: "9eda1d78bad380856aa966d68e4cae89a461c619e3e0e2266cb2effc4b77d736"
-        ),
         .binaryTarget(
             name: "TreeSitter",
             url: "https://github.com/FeliksLv01/RichTextViewBinaries/releases/download/tree-sitter-0.25.10.2/TreeSitter.xcframework.zip",
@@ -38,24 +38,28 @@ let package = Package(
         ),
         .target(
             name: "RichTextView",
-            dependencies: [
-                "TreeSitter",
-                "SwiftTreeSitter",
-                "TreeSitterSwift",
-                "iosMath"
-            ],
             path: "Sources",
-            exclude: ["Markdown"],
+            exclude: ["Markdown", "Highlighting", "Math"],
             resources: [.process("Resources")]
         ),
         .target(
             name: "RichTextViewMarkdown",
-            dependencies: ["RichTextView", "Markdown"],
+            dependencies: ["RichTextView", .product(name: "MarkdownSyntax", package: "MarkdownSyntax")],
             path: "Sources/Markdown"
+        ),
+        .target(
+            name: "RichTextViewHighlighting",
+            dependencies: ["RichTextView", "TreeSitter", "SwiftTreeSitter", "TreeSitterSwift"],
+            path: "Sources/Highlighting"
+        ),
+        .target(
+            name: "RichTextViewMath",
+            dependencies: ["RichTextView", "iosMath"],
+            path: "Sources/Math"
         ),
         .testTarget(
             name: "RichTextViewTests",
-            dependencies: ["RichTextView", "RichTextViewMarkdown"],
+            dependencies: ["RichTextView", "RichTextViewMarkdown", "RichTextViewMath", "RichTextViewHighlighting", "iosMath", .product(name: "MarkdownSyntax", package: "MarkdownSyntax")],
             path: "Tests/RichTextViewTests"
         )
     ]

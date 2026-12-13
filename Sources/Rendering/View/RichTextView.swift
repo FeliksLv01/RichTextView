@@ -114,15 +114,30 @@ public final class RichTextView: UIView, RichRenderLayerDelegate {
     }()
     private var layoutTask: Task<Void, Never>?
     private var generation: UInt = 0
-    private var simpleContent: SimpleContent?
-    private var documentContent: DocumentContent?
+    private enum ContentSource {
+        case empty
+        case simple(SimpleContent)
+        case document(DocumentContent)
+        case snapshot
+        case precomputed
+    }
+    private var source: ContentSource = .empty
+    private var simpleContent: SimpleContent? {
+        guard case let .simple(value) = source else { return nil }
+        return value
+    }
+    private var documentContent: DocumentContent? {
+        guard case let .document(value) = source else { return nil }
+        return value
+    }
     private var simpleTextActions: [SimpleTextAction] = []
     private var simpleTextActionHandlers: [String: (RichTextView) -> Void] = [:]
     private var lastLayoutWidth: CGFloat = 0
-    private var usesPrecomputedLayout = false
     private var loadedImages: [String: UIImage] = [:]
-    private var imageLoadTasks: [String: RichImageLoadTask] = [:]
-    private var remoteImageIdentifiers = Set<String>()
+    private final class ImageRequest {
+        var task: RichImageLoadTask?
+    }
+    private var imageRequests: [String: ImageRequest] = [:]
     private var memoryWarningObserver: NSObjectProtocol?
     private var documentRenderer: RichContentRenderer?
     // Core Animation can request tiles on a background thread long after display() returns.
@@ -161,11 +176,7 @@ public final class RichTextView: UIView, RichRenderLayerDelegate {
     }
 
     public func apply(_ snapshot: RichElementSnapshot) {
-        resetDocumentContent()
-        simpleContent = nil
-        simpleTextActions.removeAll()
-        simpleTextActionHandlers.removeAll()
-        usesPrecomputedLayout = false
+        switchSource(to: .snapshot)
         scheduleLayout(for: snapshot)
     }
 
@@ -174,15 +185,9 @@ public final class RichTextView: UIView, RichRenderLayerDelegate {
         configuration: RichContentRenderingConfiguration = .standard,
         resolver: (any RichContentPresentationResolving)? = nil
     ) {
-        simpleContent = nil
-        simpleTextActions.removeAll()
-        simpleTextActionHandlers.removeAll()
-        usesPrecomputedLayout = false
-        documentContent = DocumentContent(
-            document: document,
-            configuration: configuration,
-            resolver: resolver
-        )
+        switchSource(to: .document(DocumentContent(
+            document: document, configuration: configuration, resolver: resolver
+        )))
         updateDocumentContent()
     }
 
@@ -195,8 +200,7 @@ public final class RichTextView: UIView, RichRenderLayerDelegate {
     }
 
     private func setSimpleContent(_ content: SimpleContent?, actions: [SimpleTextAction]) {
-        resetDocumentContent()
-        simpleContent = content
+        switchSource(to: content.map(ContentSource.simple) ?? .empty)
         replaceSimpleTextActions(actions)
     }
 
@@ -263,16 +267,18 @@ public final class RichTextView: UIView, RichRenderLayerDelegate {
         generation &+= 1
         let requestedGeneration = generation
         let constrainedSize = bounds.size
+        // Track the requested width too, including A → B → A before B finishes.
+        lastLayoutWidth = constrainedSize.width
         layoutTask?.cancel()
         guard laysOutAsynchronously else {
             installLayout(layoutEngine.layout(snapshot: snapshot, constrainedTo: constrainedSize))
             return
         }
-        layoutTask = Task { [weak self, layoutEngine] in
-            let layout = await Task.detached(priority: .userInitiated) {
-                layoutEngine.layout(snapshot: snapshot, constrainedTo: constrainedSize)
-            }.value
-            guard !Task.isCancelled else { return }
+        layoutTask = Task(priority: .userInitiated) { [weak self, layoutEngine] in
+            // Coalesce submissions made in the same MainActor turn.
+            guard !Task.isCancelled,
+                  let layout = await layoutEngine.layoutUnlessCancelled(snapshot: snapshot, constrainedTo: constrainedSize),
+                  !Task.isCancelled else { return }
             guard let self, self.generation == requestedGeneration else { return }
             self.installLayout(layout)
         }
@@ -285,27 +291,30 @@ public final class RichTextView: UIView, RichRenderLayerDelegate {
 
     public func apply(_ snapshot: RichElementSnapshot, layout: RichTextLayout) {
         precondition(snapshot.root.id == layout.rootElementID, "Snapshot and layout must have the same root ID")
-        resetDocumentContent()
-        simpleContent = nil
-        simpleTextActions.removeAll()
-        simpleTextActionHandlers.removeAll()
+        switchSource(to: .precomputed)
         currentSnapshot = snapshot
-        usesPrecomputedLayout = true
         installLayout(layout)
     }
 
+    /// Use the fixed geometry and source snapshot from the engine. Supply a new
+    /// layout when the width changes. Manually constructed layouts have no source snapshot.
     public func apply(_ layout: RichTextLayout) {
-        if documentContent != nil {
-            resetDocumentContent()
-            currentSnapshot = nil
-            usesPrecomputedLayout = true
-        }
+        switchSource(to: .precomputed)
+        currentSnapshot = layout.snapshot
         installLayout(layout)
+    }
+
+    private func switchSource(to newSource: ContentSource) {
+        source = newSource
+        if documentContent == nil { documentRenderer = nil }
+        simpleTextActions.removeAll()
+        simpleTextActionHandlers.removeAll()
     }
 
     private func installLayout(_ layout: RichTextLayout) {
         generation &+= 1
         layoutTask?.cancel()
+        layoutTask = nil
         currentLayout = layout
         lastLayoutWidth = layout.constrainedSize.width
         attachmentManager.apply(layout.attachmentRunBoxes)
@@ -324,16 +333,11 @@ public final class RichTextView: UIView, RichRenderLayerDelegate {
         layoutTask = nil
         currentSnapshot = nil
         currentLayout = nil
-        resetDocumentContent()
-        simpleContent = nil
-        simpleTextActions.removeAll()
-        simpleTextActionHandlers.removeAll()
+        switchSource(to: .empty)
         lastLayoutWidth = 0
-        usesPrecomputedLayout = false
         attachmentManager.prepareForReuse()
         cancelImageLoads()
         loadedImages.removeAll()
-        remoteImageIdentifiers.removeAll()
         selectionController?.apply(layout: nil)
         accessibilityElements = nil
         clearDisplayContents()
@@ -364,6 +368,7 @@ public final class RichTextView: UIView, RichRenderLayerDelegate {
     public override func sizeThatFits(_ size: CGSize) -> CGSize {
         let width = min(100_000, max(0, size.width))
         guard width > 0 else { return .zero }
+        if case .precomputed = source { return currentLayout?.contentSize ?? .zero }
         let snapshot = simpleContent.map(makeSimpleSnapshot)
             ?? documentContent.map { makeDocumentSnapshot($0, constrainedWidth: width) }
             ?? currentSnapshot
@@ -376,8 +381,8 @@ public final class RichTextView: UIView, RichRenderLayerDelegate {
 
     public override func layoutSubviews() {
         super.layoutSubviews()
-        guard !usesPrecomputedLayout,
-              bounds.width > 0,
+        if case .precomputed = source { return }
+        guard bounds.width > 0,
               abs(bounds.width - lastLayoutWidth) > 0.5 else { return }
         if simpleContent != nil {
             updateSimpleContent()
@@ -522,8 +527,8 @@ public final class RichTextView: UIView, RichRenderLayerDelegate {
                 guard let self, self.window == nil else { return }
                 self.renderLayer.suspendsDisplay = true
                 self.cancelImageLoads()
-                self.remoteImageIdentifiers.removeAll()
                 self.loadedImages.removeAll()
+                self.attachmentManager.updateTableImages([:])
                 self.clearDisplayContents()
             }
         }
@@ -536,47 +541,37 @@ public final class RichTextView: UIView, RichRenderLayerDelegate {
 
     private func synchronizeImageLoads() {
         guard !renderLayer.suspendsDisplay else { return }
-        let sources = remoteImageSources()
+        let sources = currentLayout?.remoteImageSources ?? [:]
         let identifiers = Set(sources.keys)
-        let obsoleteIdentifiers = imageLoadTasks.keys.filter { !identifiers.contains($0) }
+        let obsoleteIdentifiers = imageRequests.keys.filter { !identifiers.contains($0) }
         for identifier in obsoleteIdentifiers {
-            imageLoadTasks.removeValue(forKey: identifier)?.cancel()
+            imageRequests.removeValue(forKey: identifier)?.task?.cancel()
         }
         let previousCount = loadedImages.count
         loadedImages = loadedImages.filter { identifiers.contains($0.key) }
         if loadedImages.count != previousCount { imageRevision &+= 1 }
-        remoteImageIdentifiers = identifiers
+        attachmentManager.updateTableImages(loadedImages)
         guard let imageLoader else { return }
         for (identifier, source) in sources
-        where loadedImages[identifier] == nil && imageLoadTasks[identifier] == nil {
-            let task = imageLoader.loadImage(for: source) { [weak self] image in
-                guard let self else { return }
-                self.imageLoadTasks.removeValue(forKey: identifier)
-                guard self.remoteImageIdentifiers.contains(identifier), let image else { return }
+        where loadedImages[identifier] == nil && imageRequests[identifier] == nil {
+            let request = ImageRequest()
+            imageRequests[identifier] = request
+            request.task = imageLoader.loadImage(for: source) { [weak self, weak request] image in
+                guard let self, let request, self.imageRequests[identifier] === request else { return }
+                self.imageRequests.removeValue(forKey: identifier)
+                guard let image else { return }
                 self.imageRevision &+= 1
                 self.loadedImages[identifier] = image
+                self.attachmentManager.updateTableImages(self.loadedImages)
                 self.renderLayer.setNeedsDisplay()
             }
-            imageLoadTasks[identifier] = task
         }
-    }
-
-    private func remoteImageSources() -> [String: RichImageSource] {
-        guard let root = currentSnapshot?.root else { return [:] }
-        var result: [String: RichImageSource] = [:]
-        func collect(_ element: RichElement) {
-            if let image = element as? RichImageElement, image.source.loadsRemotely {
-                result[image.source.identifier] = image.source
-            }
-            (element as? RichContainerElement)?.children.forEach(collect)
-        }
-        collect(root)
-        return result
     }
 
     private func cancelImageLoads() {
-        imageLoadTasks.values.forEach { $0.cancel() }
-        imageLoadTasks.removeAll()
+        let pending = imageRequests.values
+        imageRequests.removeAll()
+        pending.forEach { $0.task?.cancel() }
     }
 
     private func ensureSelectionController() -> RichSelectionController {
@@ -607,13 +602,13 @@ public final class RichTextView: UIView, RichRenderLayerDelegate {
 
     private func updateSimpleContent() {
         layoutTask?.cancel()
-        usesPrecomputedLayout = false
         guard let simpleContent else {
             currentSnapshot = nil
             currentLayout = nil
             accessibilityElements = nil
             lastLayoutWidth = 0
             attachmentManager.prepareForReuse()
+            synchronizeImageLoads()
             selectionController?.apply(layout: nil)
             clearDisplayContents()
             invalidateIntrinsicContentSize()
@@ -638,19 +633,13 @@ public final class RichTextView: UIView, RichRenderLayerDelegate {
 
     private func updateDocumentContent() {
         layoutTask?.cancel()
-        usesPrecomputedLayout = false
         guard let documentContent else { return }
         guard bounds.width > 0 else {
+            currentSnapshot = nil
             lastLayoutWidth = 0
             return
         }
         scheduleLayout(for: makeDocumentSnapshot(documentContent, constrainedWidth: bounds.width))
-    }
-
-    private func resetDocumentContent() {
-        documentContent = nil
-        documentRenderer?.reset()
-        documentRenderer = nil
     }
 
     private func makeDocumentSnapshot(

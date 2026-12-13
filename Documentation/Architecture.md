@@ -8,10 +8,11 @@ Markdown is one built-in input adapter, not the renderer's data model.
 
 ## Products and source layout
 
-The core product is `RichTextView`. The optional `RichTextViewMarkdown` SwiftPM
-product adds the Markdown input adapter and depends on the core product.
-CocoaPods exposes the same boundary through the default `Core` subspec and the
-opt-in `Markdown` subspec.
+The core `RichTextView` product has no third-party dependencies.
+`RichTextViewMarkdown`, `RichTextViewHighlighting` and `RichTextViewMath` depend on
+the core and add MarkdownSyntax, Tree-sitter and iosMath respectively.
+See the
+[installation and migration guide](../README.md#installation) for registration.
 
 Source code is grouped by responsibility:
 
@@ -27,9 +28,11 @@ Sources
 │   ├── Layout      CoreText layout and run boxes
 │   ├── Render      Retained render tree and drawing layer
 │   └── View        UIKit host, interaction, and selection
+├── Highlighting    Tree-sitter plugin and themes
+├── Math            iosMath implementation of RichFormulaLayout
 └── Markdown
     ├── Adapter     Parser and converter registry
-    └── Converter   swift-markdown AST converters
+    └── Converter   MarkdownSyntax AST converters
 ```
 
 ## Data flow
@@ -51,7 +54,8 @@ directly or add adapters for any source format. Node types are open-ended:
 applications define `RichContentNodeType(rawValue:)` values and register a
 `RichContentElementBuilding` implementation with
 `RichContentElementBuilderRegistry`. Built-in builders can also be replaced by
-node type when a product needs different presentation.
+node type when a product needs different presentation. Builders compose the
+supported element types. Use `RichAttachmentElement` for custom UIKit content.
 
 ## Core model
 
@@ -80,15 +84,22 @@ It parses through a registry of small node converters. Callers can register
 custom converters and provide an HTML resolver without changing the built-in
 pipeline.
 
-Each parser call parses the supplied source in full. The `previousDocument`
-parameter is accepted but does not currently drive parsing or reuse. Markdown
-node IDs are based on AST paths, so inserting a block before an existing block
-can change the latter's ID.
+Each source parse processes the entire input. The `previousDocument` parameter
+is accepted but does not currently drive parsing or reuse. Markdown node IDs
+are based on AST paths, so inserting a block before an existing block can
+change the latter's ID.
 
-The adapter's `Markdown` dependency is a statically linked XCFramework built
-from the official `swift-markdown` tag plus the documented double-tilde
-strikethrough patch. Applications that use only the core renderer do not link
-that binary.
+The adapter uses MarkdownSyntax 0.1.x with its standard options. Inline and
+display math map to `RichMathContent`. Single tildes stay literal. When
+streaming, each code block's `isClosed` flag determines whether to follow
+its tail, including inside quotes and lists.
+
+`RichMarkdownNode` exposes the original block or inline value and the list
+and table components needed for stable child paths. The registry dispatches
+on `RichMarkdownNode.Kind`. Callers can supply a `MarkdownDocument` directly
+to control parsing options or reuse a parsed tree.
+Typesetting stays in `RichTextViewMath`.
+Applications that use only the core renderer do not link Markdown.
 
 ## Rendering and layout
 
@@ -100,6 +111,13 @@ decoration, image, and attachment geometry before views are created.
 Text is measured and drawn with CoreText. Stable element IDs, content equality,
 builder inputs, and unchanged child elements allow render objects and cached
 text layouts to be reused across updates.
+
+Code and table builders retain presentation inputs. The layout engine resolves
+code wrapping, collapse controls, table viewports and cell geometry after
+subtracting parent insets. A snapshot can be measured again at another width.
+Engine-produced layouts retain the snapshot, so `apply(layout)` installs the
+matching source and geometry together. A precomputed layout stays fixed across
+width changes. Supply a new layout or use `setContent` for automatic reflow.
 
 Tables are built-in block attachments with a horizontal `UIScrollView`. Each
 cell is rendered from its child elements by the same CoreText pipeline; column
@@ -131,7 +149,9 @@ and lifecycle, while the application creates and configures the UIKit views.
 
 Remote image loading is abstracted by `RichImageLoader`. RichTextView does not
 depend on a networking or image-cache library. Loaded pixels invalidate display
-without changing the declared image geometry.
+without changing the declared image geometry. Cell layouts contribute their
+image sources to the host. A shared identifier triggers one request, and each
+table receives only the images used by its cells.
 
 ## Interaction and selection
 
@@ -146,8 +166,21 @@ through `RichSelectionMenuPresenting`.
 
 ## Threading
 
-Semantic conversion and layout are background-capable. UIKit view creation,
-view hierarchy mutation, selection UI, and final layer-content assignment run
+The layout engine locks cache operations only. Each request has its own
+layout state. Concurrent misses may independently typeset the same text.
+An unchanged block can reuse its previous run box when element identity,
+width, origin and UTF-16 offset still match. The cache holds weak references
+to the source block and run box.
+
+`setContent` constructs its snapshot on the main actor, including resolver calls,
+code styling and formula preparation. With `laysOutAsynchronously` enabled,
+the view coalesces queued layout requests and checks cancellation between
+blocks and cells. A CoreText call already in progress runs to completion.
+Simple text and `sizeThatFits` use synchronous measurement. For background
+snapshot preparation, use a dedicated renderer with thread-safe inputs.
+
+UIKit view creation, view hierarchy mutation, selection UI and final layer
+content assignment run
 on the main thread. Asynchronous drawing is guarded by a monotonically changing
 display token so obsolete work cannot replace newer content.
 

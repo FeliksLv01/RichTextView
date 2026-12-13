@@ -71,11 +71,8 @@ enum ExampleCase: String, CaseIterable {
     ) {
         switch self {
         case .longDocument:
-            let snapshot = RichContentRenderer().render(document: Self.longDocumentContent,
-                constrainedWidth: constrainedWidth, configuration: Self.renderingConfiguration, resolver: resolver).snapshot
-            let layout = RichTextLayoutEngine.shared.layout(snapshot: snapshot,
-                constrainedTo: CGSize(width: constrainedWidth, height: .greatestFiniteMagnitude))
-            richTextView.apply(snapshot, layout: layout)
+            // The detail controller schedules this case outside the main actor.
+            return
         case .math:
             let parsed = RichMarkdownParser(imageSize: CGSize(width: 24, height: 24)).parse(Self.mathMarkdown, documentID: "math-example")
             apply(document: parsed.document, to: richTextView, constrainedWidth: constrainedWidth, resolver: resolver)
@@ -126,7 +123,7 @@ enum ExampleCase: String, CaseIterable {
         let text = "RichTextView renders multiline String values directly. Tap this documentation range to exercise action hit-testing."
         richTextView.text = text
         if let range = text.range(of: "documentation range") {
-            richTextView.setTextAction("example:documentation", range: NSRange(range, in: text))
+            richTextView.setTextAction("link:https://github.com/FeliksLv01/RichTextView", range: NSRange(range, in: text))
         }
     }
 
@@ -343,6 +340,21 @@ enum ExampleCase: String, CaseIterable {
             ]
         )
     )
+
+    static func prepareLongDocument(width: CGFloat, traits: UITraitCollection) async -> RichTextLayout? {
+        guard !Task.isCancelled else { return nil }
+        let document = longDocumentContent
+        var layout: RichTextLayout?
+        traits.performAsCurrent {
+            guard !Task.isCancelled else { return }
+            let snapshot = RichContentRenderer().render(document: document, constrainedWidth: width,
+                configuration: renderingConfiguration).snapshot
+            guard !Task.isCancelled else { return }
+            layout = RichTextLayoutEngine.shared.layout(snapshot: snapshot,
+                constrainedTo: CGSize(width: width, height: .greatestFiniteMagnitude))
+        }
+        return layout
+    }
 
     private static let longDocumentContent: RichContentDocument = {
         var sections: [String] = []

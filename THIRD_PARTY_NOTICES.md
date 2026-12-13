@@ -1,10 +1,10 @@
 # Third-party notices
 
-RichTextView uses binary distributions of Tree-sitter, SwiftTreeSitter, and
+RichTextViewHighlighting uses binary distributions of Tree-sitter, SwiftTreeSitter, and
 tree-sitter-swift. `RichSwiftHighlightQuery.swift` is derived from the
 tree-sitter-swift highlight query. Version pins and complete license texts are
 published with the corresponding
-[binary release](https://github.com/FeliksLv01/RichTextViewTreeSitter/releases/tag/tree-sitter-0.25.10.2).
+[binary release](https://github.com/FeliksLv01/RichTextViewBinaries/releases/tag/tree-sitter-0.25.10.2).
 
 ## tree-sitter
 
@@ -38,3 +38,14 @@ above.
 
 MIT License. Copyright (c) 2021 alex-pinkus. The MIT terms reproduced in the
 tree-sitter section apply, with this copyright attribution.
+
+
+## iosMath
+
+RichTextViewMath uses [iosMath 2.5.0.2](https://github.com/FeliksLv01/RichTextViewBinaries/releases/tag/iosMath-2.5.0.2)
+with embedded math fonts.
+
+## MarkdownSyntax
+
+RichTextViewMarkdown depends on [MarkdownSyntax](https://github.com/FeliksLv01/MarkdownSyntax/tree/0.1.0)
+through Swift Package Manager.

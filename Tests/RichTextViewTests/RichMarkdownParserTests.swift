@@ -1,12 +1,151 @@
 import XCTest
+import MarkdownSyntax
 import UIKit
 import iosMath
 @testable import RichTextView
-#if SWIFT_PACKAGE
 @testable import RichTextViewMarkdown
-#endif
+@testable import RichTextViewMath
+@testable import RichTextViewHighlighting
 
 final class RichMarkdownParserTests: XCTestCase {
+    override class func setUp() {
+        super.setUp()
+        RichLatexElementBuilder.useBuiltIn()
+    }
+
+    override class func tearDown() {
+        RichLatexElementBuilder.register(nil)
+        super.tearDown()
+    }
+
+    func testHighlightCacheEvictionThemesAndIncrementalStateRelease() throws {
+        let highlighter = RichSyntaxHighlighter(maximumCachedCodeBlocks: 2)
+        let theme = RichCodeHighlightTheme.monokai
+        func highlight(_ code: String, _ id: String = "node", _ style: RichCodeHighlightTheme? = nil) throws -> NSAttributedString {
+            try XCTUnwrap(highlighter.highlight(code: code, language: "swift", nodeID: id, theme: style ?? theme))
+        }
+        let code = "let café = 1"
+        let first = try highlight(code)
+        XCTAssertTrue(try highlight(code, "other") === first)
+        let otherTheme = try highlight(code, "other", .dracula)
+        XCTAssertNotEqual(first.attributes(at: 0, effectiveRange: nil) as NSDictionary,
+                          otherTheme.attributes(at: 0, effectiveRange: nil) as NSDictionary)
+        XCTAssertTrue(try highlight(code) === first)
+        _ = try highlight(code + "0")
+        XCTAssertTrue(try highlight(code) === first)
+        XCTAssertFalse(try highlight(code, "other", .dracula) === otherTheme)
+        highlighter.releaseIncrementalState(for: "node")
+        let next = try highlight(code + "0\nprint(café)")
+        XCTAssertEqual(next.string, code + "0\nprint(café)")
+        NotificationCenter.default.post(name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
+        highlighter.releaseIncrementalState(for: "node")
+        let rebuilt = try highlight(next.string)
+        XCTAssertFalse(rebuilt === next)
+        XCTAssertEqual(rebuilt, next)
+    }
+
+    func testInlineAndFittedLatexSkipCache() throws {
+        let engine = RichTextLayoutEngine()
+        for isBlock in [false, true] {
+            let math = try XCTUnwrap(RichLatexLayout(latex: "x", pointSize: 16, isBlock: isBlock, color: .black))
+            let latex = RichLatexElement(id: "latex", latex: "x", isBlock: isBlock, layout: math)
+            let snapshot = RichElementSnapshot(root: RichContainerElement(id: "root", children: [latex]))
+            let layout = engine.layout(snapshot: snapshot, constrainedTo: CGSize(width: 200, height: 80))
+            XCTAssertEqual(layout.textRunBoxes.count, 1)
+            XCTAssertEqual(engine.cachedLayoutCount, 0)
+        }
+    }
+
+    func testPreparsedMathNodes() {
+        let markup = MarkdownDocument(parsing: "\\(x\\)\n\n$$y$$", options: [.math])
+        let result = makeParser().parse(markup, documentID: "math-ast")
+        let math = flatten(result.document.root).compactMap { $0.content(as: RichMathContent.self) }
+        XCTAssertEqual(math.map(\.latex), ["x", "y"])
+        XCTAssertEqual(math.map(\.isBlock), [false, true])
+    }
+
+    func testStreamingUsesEachSyntaxFenceState() {
+        let parser = makeParser()
+        let source = "~~~swift\nclosed\n~~~\n\n> ```swift\n> open"
+        let markup = MarkdownDocument(parsing: source)
+        func states(_ result: RichMarkdownParseResult) -> [Bool] {
+            flatten(result.document.root).compactMap { $0.content(as: RichCodeBlockContent.self)?.isStreaming }
+        }
+        XCTAssertEqual(states(parser.parse(source, documentID: "source", streaming: true)), [false, true])
+        XCTAssertEqual(states(parser.parse(markup, documentID: "ast", streaming: true)), [false, true])
+        XCTAssertEqual(states(parser.parse(markup, documentID: "final")), [false, false])
+    }
+
+    func testOrderedListStartAndNestedIndices() {
+        let result = makeParser().parse("3. three\n   1. nested\n4. four", documentID: "list")
+        let items = flatten(result.document.root).compactMap { $0.content(as: RichListContent.self) }
+        XCTAssertEqual(items.map(\.index), [3, 1, 4])
+        XCTAssertEqual(items.map(\.level), [1, 2, 1])
+    }
+
+    func testReplacingTextConverterPreservesStyleAndPath() throws {
+        struct UppercaseText: RichMarkdownNodeConverting {
+            let kind = RichMarkdownNode.Kind.text
+            func convert(
+                _ markup: RichMarkdownNode,
+                children: [RichContentNode],
+                context: RichMarkdownConversionContext
+            ) -> [RichContentNode] {
+                guard case .inline(.text(let value)) = markup else { return [] }
+                return RichMarkdownTextConverter().convert(
+                    .inline(.text(value.uppercased())), children: children, context: context
+                )
+            }
+        }
+        let registry = RichMarkdownNodeConverterRegistry.standard(imageSize: CGSize(width: 20, height: 20))
+        let parser = RichMarkdownParser(registry: registry.replacing(UppercaseText()))
+        let result = parser.parse("**hello**", documentID: "custom")
+        let node = try XCTUnwrap(flatten(result.document.root).first { $0.type == .text })
+        XCTAssertEqual(node.id, "custom/0/0/0")
+        XCTAssertEqual(node.plainText, "HELLO")
+        XCTAssertEqual(node.content(as: RichTextContent.self)?.style.bold, true)
+    }
+
+    func testStreamingFenceAndIndentedCodePreserveMathDelimiters() throws {
+        for source in ["```swift\n\\(value\\)", "    \\(value\\)", "> ```\n> \\(value\\)\n> ```"] {
+            let nodes = flatten(makeParser().parse(source, documentID: "code", streaming: true).document.root)
+            let block = try XCTUnwrap(nodes.first { $0.type == .codeBlock })
+            XCTAssertTrue(block.plainText.contains(#"\(value\)"#))
+        }
+    }
+
+    func testLiteralMathMarkerNamesRemainCode() {
+        let source = "`richmath:abc`\n\n```blockmath\nprint(1)\n```"
+        let nodes = flatten(makeParser().parse(source, documentID: "literal").document.root)
+        XCTAssertFalse(nodes.contains { $0.type == .math })
+        XCTAssertTrue(nodes.contains { $0.type == .codeBlock })
+        XCTAssertTrue(nodes.contains { $0.plainText == "richmath:abc" })
+    }
+
+    func testMathDoesNotRewriteCode() throws {
+        let source = #"""
+        中文 `\(literal\)` and \(x\)
+
+        ```python
+        pattern = r"\(abc\)"
+        $$
+        value
+        $$
+        ```
+
+        ~~~
+        \[literal\]
+        ~~~
+        """#
+        let nodes = flatten(makeParser().parse(source, documentID: "math-code").document.root)
+        XCTAssertEqual(nodes.filter { $0.type == .math }.count, 1)
+        let blocks = nodes.filter { $0.type == .codeBlock }
+        XCTAssertTrue(blocks.first?.plainText.contains(#"\(abc\)"#) == true)
+        XCTAssertTrue(blocks.first?.plainText.contains("$$") == true)
+        XCTAssertTrue(blocks.last?.plainText.contains(#"\[literal\]"#) == true)
+        XCTAssertTrue(nodes.contains { $0.plainText == #"\(literal\)"# })
+    }
+
     func testMarkdownLinkCarriesTypedActionThroughReveal() throws {
         let url = try XCTUnwrap(URL(string: "https://example.com/reference"))
         let document = makeParser().parse("[Reference](\(url.absoluteString))", documentID: "doc").document
@@ -99,6 +238,24 @@ final class RichMarkdownParserTests: XCTestCase {
         XCTAssertGreaterThan(updated.size.width, block.size.width)
         let invalidFinal = render("x\\frac{", streaming: false)
         XCTAssertEqual(flattenElements(invalidFinal.root).compactMap { $0 as? RichLatexElement }.count, 1)
+    }
+
+    func testFractionRuleDrawsWithTransparentInitialInk() throws {
+        let formula = try XCTUnwrap(RichLatexLayout(latex: #"\frac{11111}{2}"#, pointSize: 32, isBlock: true, color: .black))
+        let width = Int(formula.size.width)
+        let height = Int(formula.size.height)
+        let context = try XCTUnwrap(CGContext(data: nil, width: width, height: height,
+            bitsPerComponent: 8, bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.setFillColor(UIColor.clear.cgColor)
+        context.setStrokeColor(UIColor.clear.cgColor)
+        context.translateBy(x: 0, y: formula.descent)
+        formula.draw(in: context)
+        let pixels = try XCTUnwrap(context.data).assumingMemoryBound(to: UInt8.self)
+        let widest: Int = (0..<height).map { y -> Int in
+            (0..<width).filter { x in pixels[(y * width + x) * 4 + 3] > 0 }.count
+        }.max() ?? 0
+        XCTAssertGreaterThan(widest, width * 9 / 10)
     }
 
     func testCachedLatexLayoutUsesCurrentAppearanceWhenDrawing() throws {
@@ -201,6 +358,17 @@ final class RichMarkdownParserTests: XCTestCase {
         XCTAssertLessThanOrEqual(formulaRun.frame.maxX, 320)
     }
 
+    func testSingleTildesCoexistWithMathCodeAndLinks() {
+        let source = #"中文 ~一~ and ~~二~~ `~code~` \(a~b~c\) [link](https://example.com/~user~)"#
+        let nodes = flatten(makeParser().parse(source, documentID: "mixed").document.root)
+        let text = nodes.compactMap { $0.content(as: RichTextContent.self) }
+        XCTAssertTrue(text.contains { $0.text.contains("~一~") && !$0.style.strikethrough })
+        XCTAssertTrue(text.contains { $0.text == "二" && $0.style.strikethrough })
+        XCTAssertTrue(text.contains { $0.text == "~code~" && $0.style.code })
+        XCTAssertTrue(nodes.contains { $0.content(as: RichMathContent.self)?.latex == "a~b~c" })
+        XCTAssertTrue(nodes.contains { $0.content(as: RichLinkContent.self)?.href == "https://example.com/~user~" })
+    }
+
     func testStrikethroughRequiresDoubleTilde() {
         let result = makeParser().parse("~single~ and ~~double~~", documentID: "document")
         let textNodes = flatten(result.document.root).compactMap { $0.content(as: RichTextContent.self) }
@@ -224,9 +392,8 @@ final class RichMarkdownParserTests: XCTestCase {
             constrainedWidth: 240,
             configuration: .standard
         )
-        let attachment = try XCTUnwrap(flattenElements(rendered.snapshot.root).compactMap {
-            $0 as? RichAttachmentElement
-        }.first { $0.reuseIdentifier == RichTableViewProvider.reuseIdentifier })
+        let layout = RichTextLayoutEngine().layout(snapshot: rendered.snapshot, constrainedTo: CGSize(width: 240, height: 500))
+        let attachment = try XCTUnwrap(layout.attachmentRunBoxes.first?.element)
         let provider = try XCTUnwrap(attachment.provider as? RichTableViewProvider)
         let tableView = provider.makeView()
         tableView.frame = CGRect(origin: .zero, size: attachment.metrics.size)
@@ -294,9 +461,8 @@ final class RichMarkdownParserTests: XCTestCase {
             constrainedWidth: 320,
             configuration: .standard
         )
-        let attachment = try XCTUnwrap(flattenElements(rendered.snapshot.root).compactMap {
-            $0 as? RichAttachmentElement
-        }.first { $0.reuseIdentifier == RichTableViewProvider.reuseIdentifier })
+        let layout = RichTextLayoutEngine().layout(snapshot: rendered.snapshot, constrainedTo: CGSize(width: 320, height: 500))
+        let attachment = try XCTUnwrap(layout.attachmentRunBoxes.first?.element)
         let provider = try XCTUnwrap(attachment.provider as? RichTableViewProvider)
         let model = provider.model
         let lastEdge = try XCTUnwrap(model.columnEdges.last)
@@ -318,7 +484,9 @@ final class RichMarkdownParserTests: XCTestCase {
             configuration: .standard,
             resolver: TestCodeResolver()
         )
-        let elements = flattenElements(rendered.snapshot.root)
+        let source = flattenElements(rendered.snapshot.root)
+        let block = try XCTUnwrap(source.compactMap { $0 as? RichCodeBlockElement }.first)
+        let elements = source + flattenElements(block.resolve(width: 320))
         let inlineCode = try XCTUnwrap(elements.compactMap { $0 as? RichTextBadgeElement }.first {
             $0.attributedText.string == "inlineCode"
         })
@@ -341,6 +509,18 @@ final class RichMarkdownParserTests: XCTestCase {
         })
         XCTAssertFalse(elements.contains { $0 is RichAttachmentElement })
         XCTAssertTrue(rendered.unhandledNodeTypes.isEmpty)
+    }
+
+    func testCodeCollapseUsesFinalContainerWidth() throws {
+        let document = makeParser().parse("```swift\n" + String(repeating: "a", count: 300) + "\n```", documentID: "width").document
+        let snapshot = RichContentRenderer().render(document: document, constrainedWidth: 500, configuration: .standard).snapshot
+        let engine = RichTextLayoutEngine()
+        func hasFooter(_ width: CGFloat) -> Bool {
+            let layout = engine.layout(snapshot: snapshot, constrainedTo: CGSize(width: width, height: 600))
+            return layout.interactiveRegions.contains { $0.action.legacyIdentifier.hasPrefix("code-block:") }
+        }
+        XCTAssertFalse(hasFooter(500))
+        XCTAssertTrue(hasFooter(120))
     }
 
     func testCodeBlockInsideListItemKeepsBlockSpacing() throws {
@@ -485,10 +665,8 @@ final class RichMarkdownParserTests: XCTestCase {
             constrainedWidth: 120,
             configuration: configuration
         )
-        let attachment = try XCTUnwrap(flattenElements(rendered.snapshot.root).compactMap {
-            $0 as? RichAttachmentElement
-        }.first)
-
+        let layout = RichTextLayoutEngine().layout(snapshot: rendered.snapshot, constrainedTo: CGSize(width: 120, height: 500))
+        let attachment = try XCTUnwrap(layout.attachmentRunBoxes.first?.element)
         XCTAssertEqual(configuration.codeBlockOverflowBehavior, .horizontalScroll)
         XCTAssertEqual(attachment.reuseIdentifier, RichCodeBlockViewProvider.reuseIdentifier)
         XCTAssertTrue(attachment.provider is RichCodeBlockViewProvider)

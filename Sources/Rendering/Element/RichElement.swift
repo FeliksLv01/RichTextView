@@ -44,13 +44,13 @@ final class RichVerticalGradientElement: RichElement, @unchecked Sendable {
     }
 }
 
-open class RichElement: @unchecked Sendable {
+public class RichElement: @unchecked Sendable {
     public let id: String
     public let display: RichElementDisplay
 
-    open var children: [RichElement] { [] }
+    public var children: [RichElement] { [] }
 
-    public init(
+    init(
         id: String,
         display: RichElementDisplay
     ) {
@@ -59,7 +59,7 @@ open class RichElement: @unchecked Sendable {
         self.display = display
     }
 
-    open func replacingChildren(_ children: [RichElement]) -> RichElement {
+    public func replacingChildren(_ children: [RichElement]) -> RichElement {
         precondition(children.isEmpty, "Leaf elements cannot accept children")
         return self
     }

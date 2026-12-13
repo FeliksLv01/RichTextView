@@ -1,35 +1,32 @@
 import Foundation
-import Markdown
-#if SWIFT_PACKAGE
 import RichTextView
-#endif
 
 public final class RichMarkdownLinkConverter: RichMarkdownNodeConverting {
-    public let markupType: Any.Type = Link.self
+    public let kind: RichMarkdownNode.Kind = .link
     public init() {}
 
     public func convert(
-        _ markup: any Markup,
+        _ markup: RichMarkdownNode,
         children: [RichContentNode],
         context: RichMarkdownConversionContext
     ) -> [RichContentNode] {
-        guard let link = markup as? Link else { return children }
+        guard case .inline(.link(let link, _)) = markup else { return children }
         return [RichContentNode(
             id: context.nodeID,
             type: .link,
             content: RichLinkContent(
-                href: link.destination ?? "",
+                href: link.url,
                 title: link.title ?? "",
                 icon: ""
             ),
             children: children,
-            action: link.destination.flatMap { URL(string: $0) }.map { RichAction(.link($0)) }
+            action: URL(string: link.url).map { RichAction(.link($0)) }
         )]
     }
 }
 
 public final class RichMarkdownImageConverter: RichMarkdownNodeConverting {
-    public let markupType: Any.Type = Image.self
+    public let kind: RichMarkdownNode.Kind = .image
     private let imageSize: CGSize
 
     public init(imageSize: CGSize) {
@@ -38,17 +35,17 @@ public final class RichMarkdownImageConverter: RichMarkdownNodeConverting {
     }
 
     public func convert(
-        _ markup: any Markup,
+        _ markup: RichMarkdownNode,
         children: [RichContentNode],
         context: RichMarkdownConversionContext
     ) -> [RichContentNode] {
-        guard let image = markup as? Image else { return [] }
+        guard case .inline(.image(let image, _)) = markup else { return [] }
         let title = children.compactMap { $0.content(as: RichTextContent.self)?.text }.joined()
         return [RichContentNode(
             id: context.nodeID,
             type: .image,
             content: RichImageContent(
-                source: image.source ?? "",
+                source: image.url,
                 title: image.title ?? title,
                 size: imageSize
             )
@@ -57,7 +54,7 @@ public final class RichMarkdownImageConverter: RichMarkdownNodeConverting {
 }
 
 public final class RichMarkdownInlineHTMLConverter: RichMarkdownNodeConverting {
-    public let markupType: Any.Type = InlineHTML.self
+    public let kind: RichMarkdownNode.Kind = .inlineHTML
     private let resolver: (any RichMarkdownHTMLResolving)?
 
     public init(resolver: (any RichMarkdownHTMLResolving)? = nil) {
@@ -65,22 +62,22 @@ public final class RichMarkdownInlineHTMLConverter: RichMarkdownNodeConverting {
     }
 
     public func convert(
-        _ markup: any Markup,
+        _ markup: RichMarkdownNode,
         children: [RichContentNode],
         context: RichMarkdownConversionContext
     ) -> [RichContentNode] {
-        guard let html = markup as? InlineHTML else { return [] }
-        return resolver?.resolve(literal: html.rawHTML, isBlock: false, context: context)
+        guard case .inline(.html(let html)) = markup else { return [] }
+        return resolver?.resolve(literal: html, isBlock: false, context: context)
             ?? [RichContentNode(
                 id: context.nodeID,
                 type: .markdownHTML,
-                content: RichMarkdownLiteralContent(literal: html.rawHTML)
+                content: RichMarkdownLiteralContent(literal: html)
             )]
     }
 }
 
 public final class RichMarkdownHTMLBlockConverter: RichMarkdownNodeConverting {
-    public let markupType: Any.Type = HTMLBlock.self
+    public let kind: RichMarkdownNode.Kind = .htmlBlock
     private let resolver: (any RichMarkdownHTMLResolving)?
 
     public init(resolver: (any RichMarkdownHTMLResolving)? = nil) {
@@ -88,16 +85,16 @@ public final class RichMarkdownHTMLBlockConverter: RichMarkdownNodeConverting {
     }
 
     public func convert(
-        _ markup: any Markup,
+        _ markup: RichMarkdownNode,
         children: [RichContentNode],
         context: RichMarkdownConversionContext
     ) -> [RichContentNode] {
-        guard let html = markup as? HTMLBlock else { return [] }
-        return resolver?.resolve(literal: html.rawHTML, isBlock: true, context: context)
+        guard case .block(.html(let html)) = markup else { return [] }
+        return resolver?.resolve(literal: html, isBlock: true, context: context)
             ?? [RichContentNode(
                 id: context.nodeID,
                 type: .markdownHTML,
-                content: RichMarkdownLiteralContent(literal: html.rawHTML)
+                content: RichMarkdownLiteralContent(literal: html)
             )]
     }
 }

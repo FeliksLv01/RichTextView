@@ -52,6 +52,12 @@ final class RichAttachmentManager {
         }
     }
 
+    func updateTableImages(_ images: [String: UIImage]) {
+        for item in mounted.values {
+            (item.view as? RichTableView)?.canvas?.updateImages(images)
+        }
+    }
+
     func view(for id: String) -> UIView? { mounted[id]?.view }
 
     func prepareForReuse() {
