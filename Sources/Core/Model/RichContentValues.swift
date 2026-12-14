@@ -140,7 +140,11 @@ public struct RichImageContent: RichContentNodeContent, Equatable {
     public let title: String
     public let size: CGSize
 
-    public init(source: String, title: String = "", size: CGSize) {
+    /// A pending image reserves space without exposing a partial URL to the loader.
+    public let isPlaceholder: Bool
+
+    public init(source: String, title: String = "", size: CGSize, isPlaceholder: Bool = false) {
+        self.isPlaceholder = isPlaceholder
         precondition(size.width > 0 && size.height > 0, "Image node size must be positive")
         self.source = source
         self.title = title

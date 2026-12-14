@@ -137,7 +137,7 @@ public final class RichContentRenderer {
             unhandledNodeTypes.insert(node.type)
             return nil
         }
-        let builderKey = AnyHashable(builder.inputs)
+        let builderKey = builder.erasedInputs
         // Code highlighting reads a globally replaceable plugin, outside these inputs.
         let cacheable = children.count == node.children.count && node.type != .codeBlock && context.configuration.textForegroundColorResolver == nil
             && context.configuration.leadingElements.isEmpty

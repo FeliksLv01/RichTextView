@@ -16,10 +16,12 @@ public struct RichMarkdownParseResult: Sendable {
 }
 
 public struct RichMarkdownParser {
+    public static let defaultImageSize = CGSize(width: 24, height: 24)
+
     private let registry: RichMarkdownNodeConverterRegistry
     private let revealProjector = RichContentDocumentRevealProjector()
 
-    public init(imageSize: CGSize) {
+    public init(imageSize: CGSize = RichMarkdownParser.defaultImageSize) {
         registry = .standard(imageSize: imageSize)
     }
 
@@ -29,7 +31,7 @@ public struct RichMarkdownParser {
 
     public func parse(
         _ source: String,
-        documentID: String,
+        documentID: String = "markdown",
         previousDocument: RichContentDocument? = nil,
         streaming: Bool = false
     ) -> RichMarkdownParseResult {
@@ -39,7 +41,7 @@ public struct RichMarkdownParser {
 
     public func parse(
         _ markup: MarkdownDocument,
-        documentID: String,
+        documentID: String = "markdown",
         previousDocument: RichContentDocument? = nil,
         streaming: Bool = false
     ) -> RichMarkdownParseResult {
@@ -55,7 +57,7 @@ public struct RichMarkdownParser {
         )
     }
 
-    private func convert(
+    func convert(
         _ markup: RichMarkdownNode,
         context: RichMarkdownConversionContext
     ) -> [RichContentNode] {

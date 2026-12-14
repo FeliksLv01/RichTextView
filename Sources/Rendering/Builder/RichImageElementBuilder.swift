@@ -12,7 +12,10 @@ public final class RichImageElementBuilder: RichContentElementBuilding {
         context: RichContentRenderContext
     ) -> RichElement? {
         guard let content = node.content(as: RichImageContent.self) else { return nil }
-        guard let source = context.resolver?.imageSource(for: node, content: content) else {
+        let source = content.isPlaceholder
+            ? RichImageSource(identifier: node.id, image: UIImage(systemName: "photo"))
+            : context.resolver?.imageSource(for: node, content: content)
+        guard let source else {
             let fallback = content.title.isEmpty ? content.source : content.title
             var attributes: [NSAttributedString.Key: Any] = [
                 .font: context.configuration.font,

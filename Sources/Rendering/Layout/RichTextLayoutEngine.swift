@@ -726,3 +726,79 @@ public final class RichTextLayoutEngine: @unchecked Sendable {
         }
     }
 }
+
+extension RichTextLayoutEngine {
+    /// One serial session per document. Reuses only identical, immutable top-level blocks.
+    public final class IncrementalSession {
+        private struct Boundary {
+            let runs: Int
+            let lines: Int
+            let y: CGFloat
+            let maximumWidth: CGFloat
+            let textLocation: Int
+            let code: [String: String]
+        }
+
+        private let engine: RichTextLayoutEngine
+        private var previous: RichTextLayout?
+        private var traits: UITraitCollection?
+        private var boundaries: [Boundary] = []
+
+        public init(engine: RichTextLayoutEngine = .shared) {
+            self.engine = engine
+        }
+
+        public func reset() {
+            previous = nil
+            boundaries.removeAll()
+            traits = nil
+        }
+
+        public func layout(snapshot: RichElementSnapshot, constrainedTo size: CGSize) -> RichTextLayout {
+            let root = snapshot.root
+            // Adjacent inline elements share a line. Only resume at independent block boundaries.
+            guard size.width > 0, root.display == .block, root.contentInsets == .zero,
+                  root.decoration == nil, root.codeBlockText == nil,
+                  root.children.allSatisfy({ $0.display == .block }) else {
+                reset()
+                return engine.layout(snapshot: snapshot, constrainedTo: size)
+            }
+            var state = LayoutState(rootID: root.id, width: size.width, cachesLayouts: true)
+            var start = 0
+            var code: [String: String] = [:]
+            if let previous, let old = previous.snapshot?.root, old.id == root.id,
+               previous.constrainedSize == size, old.spacing == root.spacing, traits == UITraitCollection.current {
+                for (a, b) in zip(old.children, root.children) {
+                    guard a === b else { break }
+                    code.merge(boundaries[start].code) { _, new in new }
+                    start += 1
+                }
+                if start > 0 {
+                    let boundary = boundaries[start - 1]
+                    state.runBoxes = Array(previous.runBoxes.prefix(boundary.runs))
+                    state.lines = Array(previous.lines.prefix(boundary.lines))
+                    state.cursorY = boundary.y
+                    state.maximumWidth = boundary.maximumWidth
+                    state.globalTextLocation = boundary.textLocation
+                }
+            }
+            boundaries.removeSubrange(start...)
+            for child in root.children.dropFirst(start) {
+                if !boundaries.isEmpty { state.cursorY += max(0, root.spacing) }
+                engine.layoutBlock(child, state: &state)
+                state.flushInline(using: engine)
+                boundaries.append(Boundary(runs: state.runBoxes.count, lines: state.lines.count,
+                    y: state.cursorY, maximumWidth: state.maximumWidth,
+                    textLocation: state.globalTextLocation, code: state.codeBlockTextByID))
+                code.merge(state.codeBlockTextByID) { _, new in new }
+                state.codeBlockTextByID = [:]
+            }
+            let result = RichTextLayout(rootElementID: root.id, constrainedSize: size,
+                contentSize: CGSize(width: ceil(state.maximumWidth), height: ceil(state.cursorY)),
+                runBoxes: state.runBoxes, lines: state.lines, codeBlockTextByID: code, snapshot: snapshot)
+            previous = result
+            traits = UITraitCollection.current
+            return result
+        }
+    }
+}

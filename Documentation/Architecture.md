@@ -65,10 +65,10 @@ logical node across updates. The model has no UIKit dependency and is safe to
 prepare away from the main thread.
 
 `RichContentDocumentRevealProjector` creates a visible projection for
-progressive rendering without mutating the source document. This is optional:
-the Example typewriter instead appends to its source and reparses the current
-prefix. The projector's `previousProjection` parameter does not currently
-affect the result.
+progressive rendering without mutating the source document. The projector's
+`previousProjection` parameter does not currently affect the result.
+`RichContentTypewriter` retains cumulative unit counts for unchanged root
+children and projects just the partially visible block.
 
 ## Input adapters
 
@@ -84,7 +84,7 @@ It parses through a registry of small node converters. Callers can register
 custom converters and provide an HTML resolver without changing the built-in
 pipeline.
 
-Each source parse processes the entire input. The `previousDocument` parameter
+Each RichMarkdownParser source parse processes the entire input. The `previousDocument` parameter
 is accepted but does not currently drive parsing or reuse. Markdown node IDs
 are based on AST paths, so inserting a block before an existing block can
 change the latter's ID.
@@ -136,11 +136,76 @@ display work. Small views replace their bitmap atomically. Large views use
 Core Animation tiles and redraw the changed region on demand. Message lifecycle, stream-part
 merging, and typewriter pacing remain application concerns.
 
-The Example typewriter parses each growing source prefix, passes `streaming`
-to both parser and renderer, computes a layout with retained renderer/layout
-engine instances, then calls `apply(snapshot, layout:)`. It does not use the
-reveal projector or the view's `setContent` path for each character. The view
-also offers `setContent` for a simpler document integration.
+For append-only input, keep one `RichMarkdownStream` per document. It uses
+the standard converters and maps MarkdownSyntax block offsets to root child
+offsets. Apply updates in order. `replaceFrom` can move backwards when a later
+reference definition changes an earlier link. Pass `isFinal: true` with the last
+chunk to finish unterminated code blocks. Create a new stream for replay or
+edits to previously appended text.
+
+`RichTextLayoutEngine.IncrementalSession` retains the last layout and block
+boundaries. It resumes after the longest prefix of identical element instances,
+restoring the vertical cursor, maximum width, selection offsets and code text.
+Changes to constraints, traits, root ID or spacing invalidate that prefix.
+Mixed inline roots, decorated roots and roots with insets use full layout.
+Each published layout still builds its drawing and interaction indexes.
+Use a session serially and call `reset()` to drop the previous layout.
+
+### Partial Markdown
+
+`RichMarkdownStream` commits complete source lines to MarkdownSyntax. The
+stream previews the active line on a copy of the parser. Temporary delimiters
+never enter the committed source. MarkdownSyntax can still revisit earlier
+blocks for references, lists and tables. The final update consumes the original
+tail. Send an empty final chunk if the last data chunk has already arrived.
+
+`RichMarkdownPreviews` enables these behaviors by default.
+
+| Option | While the input is incomplete |
+| --- | --- |
+| `.links` | Show the label without an action. Wait for a closed destination or a complete reference definition. |
+| `.images` | Reserve the configured size using a local image. Skip the resolver and remote loading. |
+| `.inlineCode` | Match the opening backtick run and preserve literal syntax inside it. |
+| `.emphasis` | Preview strong, italic and double-tilde strikethrough on the active line. |
+| `.math` | Preview inline `\(…\)` and display `$$…$$` or `\[…\]` using the installed math renderer. |
+| `.tables` | Preview a pipe-prefixed header while its separator arrives, subject to MarkdownSyntax table validation. |
+| `.blockMarkers` | Hold pending list and heading markers and avoid copying partial closing fences into code. |
+| `.html` | Hold an unfinished inline tag. Completed HTML uses the existing converter. |
+
+Fenced code keeps its detected language and native highlighting. Unclosed
+fences inside lists and quotes also follow their own syntax state. Previews
+are best effort for ambiguous syntax. Pass `previews: []` for literal prefix
+parsing or choose a subset such as `previews: [.links, .images]`.
+A repeated visible snapshot can have `replaceFrom` equal to both the old and
+new child counts. Consumers can skip drawing that update. Always render the
+final update to resolve streaming-specific styles.
+
+### Typewriter pacing
+
+Call `RichContentTypewriter.receive` with each parsed snapshot in order.
+`replaceFrom` must refer to the previous snapshot received by the writer.
+Pass zero if updates were dropped. Call `frame(at:)` with a monotonic timestamp
+in seconds on each display refresh, even after the final input arrives. Stop
+when `isComplete` is true. A nil frame means there is nothing new to display.
+Keep rendering in streaming mode until that last visible frame.
+
+Text and link labels consume one unit per Swift Character. Image URLs, link
+destinations and Markdown delimiters consume no time. Images and rendered
+formulas use one unit each. Code reveals its text and remains in streaming
+mode until fully visible. `revealsMathSource` is available for formula replay.
+The default rate is 50 units per second. Fractional progress carries between
+frames. A slow frame can reveal at most four units by default. When input
+runs out the writer waits, without accumulating a burst of overdue text.
+
+The example app demonstrates three input patterns.
+
+- **Streaming Markdown typewriter** parses recorded input once and plays the document by visible units.
+- **Live Markdown stream** simulates 12-character packets, topping up the buffer when fewer than eight visible units remain. Real network producers can feed the writer as packets arrive. A sustained shortfall of visible input will still interrupt playback.
+- **Long Document** publishes two stations first, then renders the remaining batches in the background with previews disabled.
+
+The two typewriters sample a display link. A serial actor prepares at most
+one frame at a time, including parsing, rendering and layout. The main actor
+checks the current width and traits before installing the prepared layout.
 
 ## Attachments and images
 

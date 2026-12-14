@@ -958,3 +958,147 @@ final class RichMarkdownParserTests: XCTestCase {
         [node] + node.children.flatMap(flatten)
     }
 }
+
+extension RichMarkdownParserTests {
+    func testStreamWithoutPreviewsMatchesFullParseAtEveryCharacter() {
+        let source = """
+        # 中文 👩🏽‍💻
+
+        **bold** [link][ref]
+
+        | A | B |
+        |---|---|
+        | 1 | 2 |
+
+        [ref]: https://example.org
+
+        > ~~~swift
+        > x
+
+        tail
+        """
+        var stream = RichMarkdownStream(documentID: "doc", imageSize: CGSize(width: 24, height: 24), previews: [])
+        let parser = makeParser()
+        var prefix = ""
+        var reused = false
+        for character in source {
+            prefix.append(character)
+            let final = prefix == source
+            let update = stream.append(String(character), isFinal: final)
+            reused = reused || update.replaceFrom > 0
+            let full = parser.parse(prefix, documentID: "doc", streaming: !final).document
+            let actual = flatten(update.document.root)
+            let expected = flatten(full.root)
+            XCTAssertEqual(actual.map(\.id), expected.map(\.id), prefix)
+            for (a, b) in zip(actual, expected) {
+                XCTAssertEqual(a.type, b.type, prefix)
+                XCTAssertEqual(a.action, b.action, prefix)
+                XCTAssertTrue(a.content.matches(b.content), prefix)
+            }
+        }
+        XCTAssertTrue(reused)
+    }
+
+    func testStreamFinalizesCommittedNestedFenceWithoutReplayingLaterChunks() {
+        var stream = RichMarkdownStream(documentID: "doc", imageSize: CGSize(width: 24, height: 24))
+        _ = stream.append("> ~~~swift\n> x\n\nparagraph\n\n")
+        _ = stream.append("# Next\n\n")
+        let typing = stream.append("more")
+        XCTAssertGreaterThan(typing.replaceFrom, 0)
+        let final = stream.append("", isFinal: true)
+        XCTAssertEqual(final.replaceFrom, 0)
+        XCTAssertEqual(typing.document.plainText, final.document.plainText)
+        func states(_ document: RichContentDocument) -> [Bool] {
+            flatten(document.root).compactMap { $0.content(as: RichCodeBlockContent.self)?.isStreaming }
+        }
+        XCTAssertEqual(states(typing.document), [true])
+        XCTAssertEqual(states(final.document), [false])
+    }
+
+    func testIncrementalLayoutMatchesFullLayoutAfterSuffixChanges() throws {
+        let session = RichTextLayoutEngine.IncrementalSession()
+        let renderer = RichContentRenderer()
+        let config = RichContentRenderingConfiguration.standard
+        let parser = makeParser()
+        var initial: RichRunBox?
+        for (tail, width) in [("~~~swift\nlet x = 1\n~~~", 320), ("- first\n- second", 320),
+                              ("| A | B |\n|---|---|\n| 1 | 2 |", 320), ("", 320), ("end", 160)] {
+            let document = parser.parse("# Title\n\n[link](https://example.org)\n\n" + tail, documentID: "doc").document
+            let size = CGSize(width: width, height: Int.max)
+            let snapshot = renderer.render(document: document, constrainedWidth: size.width, configuration: config).snapshot
+            let layout = session.layout(snapshot: snapshot, constrainedTo: size)
+            let full = RichTextLayoutEngine().layout(snapshot: snapshot, constrainedTo: size)
+            XCTAssertEqual(layout.contentSize, full.contentSize)
+            XCTAssertEqual(layout.runBoxes.map(\.id), full.runBoxes.map(\.id))
+            XCTAssertEqual(layout.runBoxes.map(\.frame), full.runBoxes.map(\.frame))
+            XCTAssertEqual(layout.textRunBoxes.map(\.globalRange), full.textRunBoxes.map(\.globalRange))
+            XCTAssertEqual(layout.attachmentRunBoxes.map(\.globalRange), full.attachmentRunBoxes.map(\.globalRange))
+            XCTAssertEqual(layout.lines.map(\.frame), full.lines.map(\.frame))
+            XCTAssertEqual(layout.interactiveRegions, full.interactiveRegions)
+            XCTAssertEqual(layout.codeBlockTextByID, full.codeBlockTextByID)
+            let first = try XCTUnwrap(layout.runBoxes.first)
+            if let initial {
+                XCTAssertEqual(initial === first, width == 320)
+            } else {
+                initial = first
+            }
+        }
+    }
+}
+
+extension RichMarkdownParserTests {
+    func testStreamImagePreviewDefersLoadingUntilDestinationCloses() throws {
+        let size = CGSize(width: 28, height: 28)
+        var stream = RichMarkdownStream(documentID: "doc", imageSize: size)
+        let renderer = RichContentRenderer()
+        let resolver = TestImageResolver()
+        var pendingID: String?
+        _ = stream.append("前文 !")
+        for chunk in ["[", "中文", "]", "(https://example.org/", "a(b)", ".png", " \"title) here\""] {
+            let update = stream.append(chunk)
+            let image = try XCTUnwrap(flatten(update.document.root).first { $0.type == .image })
+            let content = try XCTUnwrap(image.content(as: RichImageContent.self))
+            XCTAssertTrue(content.isPlaceholder)
+            XCTAssertEqual(content.source, "")
+            XCTAssertEqual(content.size, size)
+            XCTAssertFalse(update.document.plainText.contains("https"))
+            let snapshot = renderer.render(document: update.document, constrainedWidth: 320,
+                configuration: .standard, resolver: resolver, streaming: true).snapshot
+            let element = try XCTUnwrap(snapshot.element(withID: image.id) as? RichImageElement)
+            XCTAssertFalse(element.source.loadsRemotely)
+            XCTAssertTrue(RichTextLayoutEngine.shared.layout(snapshot: snapshot,
+                constrainedTo: CGSize(width: 320, height: 500)).remoteImageSources.isEmpty)
+            pendingID = image.id
+        }
+        let completed = stream.append(") 后文").document
+        let image = try XCTUnwrap(flatten(completed.root).first { $0.type == .image })
+        let content = try XCTUnwrap(image.content(as: RichImageContent.self))
+        XCTAssertEqual(image.id, pendingID)
+        XCTAssertFalse(content.isPlaceholder)
+        XCTAssertEqual(content.source, "https://example.org/a(b).png")
+        XCTAssertEqual(content.size, size)
+        XCTAssertTrue(completed.plainText.hasSuffix(" 后文"))
+    }
+
+    func testStreamImagePreviewRespectsContextAndFinalText() {
+        let size = CGSize(width: 24, height: 24)
+        for text in ["\\![alt](ht", "~~~swift\n![alt](ht", "`![alt](ht`", "![alt] text", "![alt\ntext"] {
+            var stream = RichMarkdownStream(documentID: "doc", imageSize: size)
+            let result = stream.append(text).document
+            XCTAssertFalse(result.root.containsNode(ofType: .image), text)
+            XCTAssertEqual(result.plainText, makeParser().parse(text, documentID: "doc").plainText)
+        }
+        var stream = RichMarkdownStream(documentID: "doc", imageSize: size)
+        var code = RichMarkdownStream(documentID: "code", imageSize: size)
+        for c in "``a ` ![alt](https://host)``" {
+            XCTAssertFalse(code.append(String(c)).document.root.containsNode(ofType: .image))
+        }
+        let source = "![ok](one) and ![unfinished](https://host"
+        let preview = stream.append(source).document
+        XCTAssertEqual(flatten(preview.root).compactMap { $0.content(as: RichImageContent.self)?.isPlaceholder }, [false, true])
+        let final = stream.append("", isFinal: true).document
+        XCTAssertEqual(final.plainText, makeParser().parse(source, documentID: "doc").plainText)
+        var literal = RichMarkdownStream(documentID: "doc", imageSize: size, previewsImages: false)
+        XCTAssertEqual(literal.append(source).document.plainText, final.plainText)
+    }
+}

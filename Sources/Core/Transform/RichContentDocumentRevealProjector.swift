@@ -14,13 +14,16 @@ public struct RichContentRevealResult: Sendable {
 
 public struct RichContentDocumentRevealProjector {
     public struct Configuration: Sendable {
+        public let revealsMathSource: Bool
         public let entryUnitNodeTypes: Set<RichContentNodeType>
         public let unmeteredSubtreeNodeTypes: Set<RichContentNodeType>
 
         public init(
             entryUnitNodeTypes: Set<RichContentNodeType> = [],
-            unmeteredSubtreeNodeTypes: Set<RichContentNodeType> = []
+            unmeteredSubtreeNodeTypes: Set<RichContentNodeType> = [],
+            revealsMathSource: Bool = false
         ) {
+            self.revealsMathSource = revealsMathSource
             self.entryUnitNodeTypes = entryUnitNodeTypes
             self.unmeteredSubtreeNodeTypes = unmeteredSubtreeNodeTypes
         }
@@ -53,7 +56,7 @@ public struct RichContentDocumentRevealProjector {
         unitCount(in: document.root)
     }
 
-    private func unitCount(in node: RichContentNode) -> Int {
+    func unitCount(in node: RichContentNode) -> Int {
         if configuration.unmeteredSubtreeNodeTypes.contains(node.type) {
             return 0
         }
@@ -61,13 +64,16 @@ public struct RichContentDocumentRevealProjector {
         if let text = node.content(as: RichTextContent.self) {
             return entryUnit + text.text.count
         }
+        if configuration.revealsMathSource, let math = node.content(as: RichMathContent.self) {
+            return entryUnit + math.latex.count
+        }
         if node.children.isEmpty, node.type != .root {
             return max(1, entryUnit)
         }
         return entryUnit + node.children.reduce(0) { $0 + unitCount(in: $1) }
     }
 
-    private func project(
+    func project(
         _ node: RichContentNode,
         remaining: inout Int,
         keepsEmptyContainer: Bool = false
@@ -91,11 +97,23 @@ public struct RichContentDocumentRevealProjector {
                 action: node.action
             )
         }
+        if configuration.revealsMathSource, let math = node.content(as: RichMathContent.self) {
+            guard remaining > 0 else { return nil }
+            let visible = math.latex.prefix(remaining)
+            remaining -= visible.count
+            return RichContentNode(id: node.id, type: node.type,
+                content: RichMathContent(latex: String(visible), isBlock: math.isBlock), action: node.action)
+        }
         if node.children.isEmpty {
             if consumesEntryUnit { return node }
             guard remaining > 0 else { return nil }
             remaining -= 1
             return node
+        }
+        var content = node.content
+        if let code = node.content(as: RichCodeBlockContent.self), !code.isStreaming,
+           remaining < node.children.reduce(0, { $0 + unitCount(in: $1) }) {
+            content = RichCodeBlockContent(language: code.language, isStreaming: true)
         }
         var children: [RichContentNode] = []
         for child in node.children {
@@ -109,7 +127,7 @@ public struct RichContentDocumentRevealProjector {
         return RichContentNode(
             id: node.id,
             type: node.type,
-            content: node.content,
+            content: content,
             children: children,
             action: node.action
         )

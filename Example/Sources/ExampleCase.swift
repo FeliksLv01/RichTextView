@@ -11,6 +11,9 @@ enum ExampleCase: String, CaseIterable {
     case math
     case markdownStreaming
     case longDocument
+    case liveMarkdown
+
+    var isTypewriter: Bool { self == .markdownStreaming || self == .liveMarkdown }
 
     var title: String {
         switch self {
@@ -21,6 +24,7 @@ enum ExampleCase: String, CaseIterable {
         case .nodeTree: "Complex unified node tree"
         case .table: "Scrollable rich table"
         case .markdownSelection: "Markdown with selection"
+        case .liveMarkdown: "Live Markdown stream"
         case .markdownStreaming: "Streaming Markdown typewriter"
         }
     }
@@ -34,7 +38,8 @@ enum ExampleCase: String, CaseIterable {
         case .nodeTree: "Heading, mention, link, image, quote, list, and emoji"
         case .table: "Rich cells, column alignment, selection, and horizontal scrolling"
         case .markdownSelection: "Rich Markdown normalized into selectable nodes"
-        case .markdownStreaming: "Partial Markdown, stable elements, and progressive formulas"
+        case .liveMarkdown: "Simulated input with partial links, code, tables and math"
+        case .markdownStreaming: "Recorded Markdown paced by visible characters"
         }
     }
 
@@ -54,8 +59,10 @@ enum ExampleCase: String, CaseIterable {
             "The table is a built-in rich-text node. Swipe horizontally to inspect every column; selecting it copies tab-separated rows."
         case .markdownSelection:
             "Text selection is enabled. Long-press, adjust the handles if needed, then use the anchored Copy menu."
+        case .liveMarkdown:
+            "Simulated packets. Text plays at 50 visible units per second. Hidden URLs take no extra time."
         case .markdownStreaming:
-            "One character arrives every 20 ms. Unchanged elements are reused; incomplete formulas use a temporary preview."
+            "Recorded input. Link labels appear character by character. Each image or formula takes one step."
         }
     }
 
@@ -109,7 +116,7 @@ enum ExampleCase: String, CaseIterable {
                 constrainedWidth: constrainedWidth,
                 resolver: resolver
             )
-        case .markdownStreaming:
+        case .markdownStreaming, .liveMarkdown:
             richTextView.setContent(
                 RichContentDocument(id: "streaming-example", children: []),
                 configuration: Self.renderingConfiguration,
@@ -341,27 +348,51 @@ enum ExampleCase: String, CaseIterable {
         )
     )
 
-    static func prepareLongDocument(width: CGFloat, traits: UITraitCollection) async -> RichTextLayout? {
-        guard !Task.isCancelled else { return nil }
-        let document = longDocumentContent
-        var layout: RichTextLayout?
-        traits.performAsCurrent {
+    static func prepareLongDocument(
+        width: CGFloat, traits: UITraitCollection,
+        publish: @MainActor (RichTextLayout, Bool) -> Void
+    ) async {
+        let author = RichContentNode(id: "field-team", type: .mention,
+            content: RichMentionContent(id: "coastal-team", name: "Coastal team", mentionType: "user"))
+        let byline = RichContentNode(id: "field-byline", type: .paragraph, children: [author])
+        var stream = RichMarkdownStream(documentID: "field-notes", imageSize: CGSize(width: 24, height: 24), previews: [])
+        let renderer = RichContentRenderer()
+        let session = RichTextLayoutEngine.IncrementalSession()
+        var elements: [RichElement] = []
+        // Publish two stations before building any wide tables, then batch the remaining work.
+        var first = 1
+        for last in [2, 8, 16, 24, 32, 40, 48] {
             guard !Task.isCancelled else { return }
-            let snapshot = RichContentRenderer().render(document: document, constrainedWidth: width,
-                configuration: renderingConfiguration).snapshot
-            guard !Task.isCancelled else { return }
-            layout = RichTextLayoutEngine.shared.layout(snapshot: snapshot,
-                constrainedTo: CGSize(width: width, height: .greatestFiniteMagnitude))
+            let chunk = (first == 1 ? "" : "\n\n") + fieldNotes(first...last)
+            let update = stream.append(chunk, isFinal: last == 48)
+            first = last + 1
+            var layout: RichTextLayout?
+            traits.performAsCurrent {
+                guard !Task.isCancelled else { return }
+                // The standard renderer produces one element per visible root child in this example.
+                let keep = elements.isEmpty ? 0 : 1 + update.replaceFrom
+                let nodes = [byline] + update.document.root.children
+                let suffix = RichContentDocument(id: "field-notes", children: Array(nodes.dropFirst(keep)))
+                let root = renderer.render(document: suffix, constrainedWidth: width,
+                    configuration: renderingConfiguration).snapshot.root
+                elements.replaceSubrange(keep..., with: root.children)
+                let snapshot = RichElementSnapshot(root: RichContainerElement(id: root.id,
+                    children: elements, spacing: root.spacing))
+                guard !Task.isCancelled else { return }
+                layout = session.layout(snapshot: snapshot,
+                    constrainedTo: CGSize(width: width, height: .greatestFiniteMagnitude))
+            }
+            guard let layout, !Task.isCancelled else { return }
+            await publish(layout, last == 48)
         }
-        return layout
     }
 
-    private static let longDocumentContent: RichContentDocument = {
+    private static func fieldNotes(_ stations: ClosedRange<Int>) -> String {
         var sections: [String] = []
         let instruments = ["Pressure", "Wind speed", "Air temperature", "Humidity", "Rainfall", "Visibility",
                            "Soil temperature", "Solar radiation", "Wind direction", "Dew point", "Cloud cover", "Battery voltage"]
         func row(_ values: [String]) -> String { "| " + values.joined(separator: " | ") + " |" }
-        for station in 1...48 {
+        for station in stations {
             sections.append("""
             ## Field station \(station)
 
@@ -390,12 +421,8 @@ enum ExampleCase: String, CaseIterable {
                 sections.append(table.joined(separator: "\n"))
             }
         }
-        let parsed = RichMarkdownParser(imageSize: CGSize(width: 24, height: 24)).parse(sections.joined(separator: "\n\n"), documentID: "field-notes")
-        let author = RichContentNode(id: "field-team", type: .mention,
-            content: RichMentionContent(id: "coastal-team", name: "Coastal team", mentionType: "user"))
-        let byline = RichContentNode(id: "field-byline", type: .paragraph, children: [author])
-        return RichContentDocument(id: "field-notes", children: [byline] + parsed.document.root.children)
-    }()
+        return sections.joined(separator: "\n\n")
+    }
 
     private static let markdown = """
     # Markdown document

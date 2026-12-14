@@ -36,7 +36,7 @@ public struct RichMarkdownNodeConverterRegistry {
 public extension RichMarkdownNodeConverterRegistry {
     static func standard(
         htmlResolver: (any RichMarkdownHTMLResolving)? = nil,
-        imageSize: CGSize
+        imageSize: CGSize = RichMarkdownParser.defaultImageSize
     ) -> RichMarkdownNodeConverterRegistry {
         RichMarkdownNodeConverterRegistry(converters: [
             RichMarkdownDocumentConverter(),

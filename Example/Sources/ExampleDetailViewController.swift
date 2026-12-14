@@ -10,11 +10,13 @@ final class ExampleDetailViewController: UIViewController, UIScrollViewDelegate 
     private let selectionMenuPresenter = ExampleSelectionMenuPresenter()
     private let contentResolver = ExampleContentResolver()
     private lazy var richTextView = RichTextView(imageLoader: imageLoader)
-    private lazy var markdownTypewriter = ExampleMarkdownTypewriter(source: example == .math ? ExampleCase.mathMarkdown : nil) { [weak self] update in
+    private lazy var markdownTypewriter = ExampleMarkdownTypewriter(
+        source: example == .math ? ExampleCase.mathMarkdown : nil,
+        live: example == .liveMarkdown,
+        context: { [weak self] in (self?.renderedWidth ?? 0, self?.traitCollection ?? .current) }
+    ) { [weak self] update in
         self?.applyTypewriterUpdate(update)
     }
-    private let streamingRenderer = RichContentRenderer()
-    private let streamingLayoutEngine = RichTextLayoutEngine()
     private var documentTask: Task<Void, Never>?
     private var memoryTimer: Timer?
     private lazy var memoryBadge: UILabel = {
@@ -51,7 +53,7 @@ final class ExampleDetailViewController: UIViewController, UIScrollViewDelegate 
         navigationItem.largeTitleDisplayMode = .never
         view.backgroundColor = .systemBackground
         configureViews()
-        if example == .markdownStreaming || example == .math {
+        if example.isTypewriter || example == .math {
             navigationItem.rightBarButtonItem = UIBarButtonItem(
                 title: "Replay",
                 style: .plain,
@@ -72,7 +74,7 @@ final class ExampleDetailViewController: UIViewController, UIScrollViewDelegate 
             memoryTimer = timer
             updateMemoryReading()
         }
-        if example == .markdownStreaming || (example == .math && ProcessInfo.processInfo.arguments.contains("--replay")) {
+        if example.isTypewriter || (example == .math && ProcessInfo.processInfo.arguments.contains("--replay")) {
             markdownTypewriter.start()
         }
     }
@@ -104,7 +106,7 @@ final class ExampleDetailViewController: UIViewController, UIScrollViewDelegate 
             renderedWidth = contentWidth
             if example == .longDocument {
                 prepareLongDocument(width: contentWidth)
-            } else if example == .markdownStreaming, let streamingDocument {
+            } else if example.isTypewriter, let streamingDocument {
                 example.apply(
                     document: streamingDocument,
                     to: richTextView,
@@ -151,12 +153,16 @@ final class ExampleDetailViewController: UIViewController, UIScrollViewDelegate 
     private func prepareLongDocument(width: CGFloat) {
         documentTask?.cancel()
         let traits = traitCollection
+        let previousHeight = richTextView.currentLayout?.contentSize.height ?? 0
         documentTask = Task { [weak self] in
-            guard let layout = await ExampleCase.prepareLongDocument(width: width, traits: traits),
-                  !Task.isCancelled, let self, renderedWidth == width else { return }
-            documentTask = nil
-            richTextView.apply(layout)
-            view.setNeedsLayout()
+            await ExampleCase.prepareLongDocument(width: width, traits: traits) { [weak self] layout, complete in
+                guard !Task.isCancelled, let self, self.renderedWidth == width else { return }
+                // On rotation or appearance changes, avoid shrinking the scroll range mid-read.
+                guard complete || layout.contentSize.height >= previousHeight else { return }
+                if complete { self.documentTask = nil }
+                self.richTextView.apply(layout)
+                self.view.setNeedsLayout()
+            }
         }
     }
 
@@ -228,24 +234,20 @@ final class ExampleDetailViewController: UIViewController, UIScrollViewDelegate 
     }
 
     private func applyTypewriterUpdate(_ update: ExampleMarkdownTypewriter.Update) {
-        streamingDocument = update.document
-        let snapshot = streamingRenderer.render(document: update.document,
-            constrainedWidth: max(1, renderedWidth), configuration: ExampleCase.renderingConfiguration,
-            resolver: contentResolver, streaming: !update.isComplete).snapshot
-        let layout = streamingLayoutEngine.layout(snapshot: snapshot,
-            constrainedTo: CGSize(width: max(1, renderedWidth), height: .greatestFiniteMagnitude))
+        streamingDocument = update.frame.document
         richTextView.animatesStreamingChanges = !update.isComplete
-        richTextView.apply(snapshot, layout: layout)
+        richTextView.apply(update.layout)
+        let total = update.knowsTotal ? "/\(update.frame.totalUnitCount)" : ""
         let progress = update.isComplete
-            ? "Complete · \(update.totalUnitCount) characters"
-            : "Typing · \(update.visibleUnitCount)/\(update.totalUnitCount) characters"
+            ? "Complete · \(update.frame.totalUnitCount) units"
+            : "Typing · \(update.frame.visibleUnitCount)\(total) units"
         noteLabel.text = "\(example.note)\n\n\(progress)"
         needsStreamingScrollToBottom = followsStreamingContent
         view.setNeedsLayout()
     }
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
-        guard example == .markdownStreaming else { return }
+        guard example.isTypewriter else { return }
         followsStreamingContent = false
         needsStreamingScrollToBottom = false
     }
@@ -273,18 +275,18 @@ final class ExampleDetailViewController: UIViewController, UIScrollViewDelegate 
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
         updateLongDocumentViewport()
-        guard example == .markdownStreaming,
+        guard example.isTypewriter,
               scrollView.isTracking || scrollView.isDecelerating else { return }
         followsStreamingContent = isNearBottom
     }
 
     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
-        guard example == .markdownStreaming, !decelerate else { return }
+        guard example.isTypewriter, !decelerate else { return }
         followsStreamingContent = isNearBottom
     }
 
     func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
-        guard example == .markdownStreaming else { return }
+        guard example.isTypewriter else { return }
         followsStreamingContent = isNearBottom
     }
 

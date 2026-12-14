@@ -20,6 +20,7 @@ public final class RichTextView: UIView, RichRenderLayerDelegate {
         let document: RichContentDocument
         let configuration: RichContentRenderingConfiguration
         let resolver: (any RichContentPresentationResolving)?
+        let registry: RichContentElementBuilderRegistry?
     }
 
     public override class var layerClass: AnyClass { RichRenderLayer.self }
@@ -140,6 +141,7 @@ public final class RichTextView: UIView, RichRenderLayerDelegate {
     private var imageRequests: [String: ImageRequest] = [:]
     private var memoryWarningObserver: NSObjectProtocol?
     private var documentRenderer: RichContentRenderer?
+    private var documentRendererRegistryToken: UUID?
     // Core Animation can request tiles on a background thread long after display() returns.
     private var currentTileTask: RichRenderLayerDisplayTask?
     private var imageRevision: UInt = 0
@@ -183,10 +185,11 @@ public final class RichTextView: UIView, RichRenderLayerDelegate {
     public func setContent(
         _ document: RichContentDocument,
         configuration: RichContentRenderingConfiguration = .standard,
-        resolver: (any RichContentPresentationResolving)? = nil
+        resolver: (any RichContentPresentationResolving)? = nil,
+        registry: RichContentElementBuilderRegistry? = nil
     ) {
         switchSource(to: .document(DocumentContent(
-            document: document, configuration: configuration, resolver: resolver
+            document: document, configuration: configuration, resolver: resolver, registry: registry
         )))
         updateDocumentContent()
     }
@@ -306,7 +309,10 @@ public final class RichTextView: UIView, RichRenderLayerDelegate {
 
     private func switchSource(to newSource: ContentSource) {
         source = newSource
-        if documentContent == nil { documentRenderer = nil }
+        if documentContent == nil {
+            documentRenderer = nil
+            documentRendererRegistryToken = nil
+        }
         simpleTextActions.removeAll()
         simpleTextActionHandlers.removeAll()
     }
@@ -646,8 +652,14 @@ public final class RichTextView: UIView, RichRenderLayerDelegate {
         _ content: DocumentContent,
         constrainedWidth: CGFloat
     ) -> RichElementSnapshot {
-        let renderer = documentRenderer ?? RichContentRenderer()
-        documentRenderer = renderer
+        let renderer: RichContentRenderer
+        if let existing = documentRenderer, documentRendererRegistryToken == content.registry?.token {
+            renderer = existing
+        } else {
+            renderer = RichContentRenderer(registry: content.registry)
+            documentRenderer = renderer
+            documentRendererRegistryToken = content.registry?.token
+        }
         return renderer.render(
             document: content.document,
             constrainedWidth: constrainedWidth,

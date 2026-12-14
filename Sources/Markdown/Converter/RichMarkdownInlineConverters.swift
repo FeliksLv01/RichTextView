@@ -27,6 +27,7 @@ public final class RichMarkdownLinkConverter: RichMarkdownNodeConverting {
 
 public final class RichMarkdownImageConverter: RichMarkdownNodeConverting {
     public let kind: RichMarkdownNode.Kind = .image
+    static let previewSource = "pending-" + UUID().uuidString
     private let imageSize: CGSize
 
     public init(imageSize: CGSize) {
@@ -45,9 +46,10 @@ public final class RichMarkdownImageConverter: RichMarkdownNodeConverting {
             id: context.nodeID,
             type: .image,
             content: RichImageContent(
-                source: image.url,
+                source: image.url == Self.previewSource ? "" : image.url,
                 title: image.title ?? title,
-                size: imageSize
+                size: imageSize,
+                isPlaceholder: image.url == Self.previewSource
             )
         )]
     }
