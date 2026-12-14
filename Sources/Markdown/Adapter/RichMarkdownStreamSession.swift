@@ -19,8 +19,7 @@ public struct RichMarkdownStreamOptions {
     public var resolver: (any RichContentPresentationResolving)?
     public var registry: RichContentElementBuilderRegistry?
     public var pacing: Pacing
-    /// Enables `RichTextView.animatesStreamingChanges` while the session is active
-    /// and disables it automatically once the final frame is displayed.
+    /// Enables `RichTextView.animatesStreamingChanges` while active and disables it on completion.
     public var animatesStreamingChanges: Bool
 
     public init(
@@ -54,15 +53,7 @@ public struct RichMarkdownStreamUpdate: Sendable {
 }
 
 /// Manages incremental Markdown parsing, optional typewriter pacing, background
-/// rendering/layout, and applying frames to a ``RichTextView``.
-///
-/// Retain one session per streaming message and feed only newly arrived chunks:
-/// ```swift
-/// let session = richTextView.makeMarkdownStream(paced: true)
-/// session.append("# Hello\n\n")
-/// session.append("**World**")
-/// session.finish()
-/// ```
+/// layout, and applying frames to a ``RichTextView``.
 @MainActor
 public final class RichMarkdownStreamSession {
     public private(set) var isComplete = false
@@ -72,14 +63,13 @@ public final class RichMarkdownStreamSession {
     private weak var view: RichTextView?
     private let options: RichMarkdownStreamOptions
     private let pipeline: Pipeline
-    private var pendingChunks: [(text: String, isFinal: Bool)] = []
+    private var pending: [(text: String, isFinal: Bool)] = []
     private var inputFinished = false
     private var explicitWidth: CGFloat?
     private var needsRelayout = false
-    private var inFlightTask: Task<Void, Never>?
+    private var task: Task<Void, Never>?
     private var displayLink: CADisplayLink?
     private var displayLinkProxy: DisplayLinkProxy?
-    private var managedStreamingAnimation = false
 
     public init(
         view: RichTextView,
@@ -90,72 +80,52 @@ public final class RichMarkdownStreamSession {
         self.options = options
         self.onUpdate = onUpdate
         self.pipeline = Pipeline(options: options)
-        if options.animatesStreamingChanges {
-            view.animatesStreamingChanges = true
-            managedStreamingAnimation = true
-        }
+        if options.animatesStreamingChanges { view.animatesStreamingChanges = true }
     }
 
     deinit {
         displayLink?.invalidate()
-        inFlightTask?.cancel()
+        task?.cancel()
     }
 
-    /// Appends a new Markdown chunk to the stream.
     public func append(_ chunk: String) {
         guard !isCancelled, !inputFinished, !chunk.isEmpty else { return }
-        pendingChunks.append((chunk, false))
-        scheduleWork()
+        pending.append((chunk, false))
+        schedule()
     }
 
-    /// Marks the stream as finished, optionally appending a final chunk.
-    /// The final frame always renders using the unmodified original Markdown.
     public func finish(_ finalChunk: String = "") {
         guard !isCancelled, !inputFinished else { return }
         inputFinished = true
-        pendingChunks.append((finalChunk, true))
-        scheduleWork()
+        pending.append((finalChunk, true))
+        schedule()
     }
 
-    /// Re-lays out the latest rendered document when the container width or
-    /// trait collection changes (or after the view first receives a non-zero width).
     public func updateLayout(constrainedWidth: CGFloat? = nil) {
-        if let constrainedWidth {
-            explicitWidth = constrainedWidth
-        }
+        if let constrainedWidth { explicitWidth = constrainedWidth }
         guard !isCancelled else { return }
         needsRelayout = true
-        scheduleWork()
+        schedule()
     }
 
-    /// Cancels any pending work and stops display-link pacing.
     public func cancel() {
         guard !isCancelled else { return }
         isCancelled = true
-        pendingChunks.removeAll()
+        pending.removeAll()
         stopDisplayLink()
-        inFlightTask?.cancel()
-        inFlightTask = nil
-        if managedStreamingAnimation {
-            view?.animatesStreamingChanges = false
-            managedStreamingAnimation = false
-        }
+        task?.cancel()
+        task = nil
+        if options.animatesStreamingChanges { view?.animatesStreamingChanges = false }
     }
 
-    private var currentWidth: CGFloat {
-        explicitWidth ?? view?.bounds.width ?? 0
-    }
+    private var currentWidth: CGFloat { explicitWidth ?? view?.bounds.width ?? 0 }
 
-    private func scheduleWork() {
+    private func schedule() {
         guard !isCancelled else { return }
-        switch options.pacing {
-        case .immediate:
-            runImmediatePassIfNeeded()
-        case .typewriter:
+        if case .typewriter = options.pacing, !isComplete {
             startDisplayLinkIfNeeded()
-            if isComplete, needsRelayout {
-                runImmediatePassIfNeeded()
-            }
+        } else {
+            runPass(at: nil)
         }
     }
 
@@ -174,105 +144,46 @@ public final class RichMarkdownStreamSession {
         displayLinkProxy = nil
     }
 
-    fileprivate func handleDisplayLinkTick(_ link: CADisplayLink) {
-        guard !isCancelled, !isComplete, inFlightTask == nil else { return }
-        guard let view else {
-            cancel()
-            return
-        }
+    fileprivate func runPass(at timestamp: TimeInterval?) {
+        guard !isCancelled, task == nil else { return }
+        guard let view else { cancel(); return }
+        guard timestamp != nil || !pending.isEmpty || needsRelayout else { return }
         let width = currentWidth
         guard width > 0 else { return }
-        let chunks = drainPendingChunks()
-        let traits = view.traitCollection
-        let timestamp = link.targetTimestamp
-        needsRelayout = false
 
-        inFlightTask = Task { [weak self, pipeline] in
-            let update = await pipeline.stepTypewriter(
-                chunks: chunks,
-                at: timestamp,
-                width: width,
-                traits: traits
-            )
-            guard let self, !Task.isCancelled else { return }
-            self.finishPass(update: update, renderedWidth: width)
-        }
-    }
-
-    private func runImmediatePassIfNeeded() {
-        guard !isCancelled, inFlightTask == nil else { return }
-        guard let view else {
-            cancel()
-            return
-        }
-        guard !pendingChunks.isEmpty || needsRelayout else { return }
-        let width = currentWidth
-        guard width > 0 else { return }
-        let chunks = drainPendingChunks()
+        let chunks = pending
+        pending.removeAll(keepingCapacity: true)
         let traits = view.traitCollection
         needsRelayout = false
 
-        inFlightTask = Task { [weak self, pipeline] in
-            let update = await pipeline.stepImmediate(
-                chunks: chunks,
-                width: width,
-                traits: traits
-            )
+        task = Task { [weak self, pipeline] in
+            let update = await pipeline.step(chunks: chunks, at: timestamp, width: width, traits: traits)
             guard let self, !Task.isCancelled else { return }
-            self.finishPass(update: update, renderedWidth: width)
-        }
-    }
+            self.task = nil
+            guard !self.isCancelled, let view = self.view else { return }
 
-    private func drainPendingChunks() -> [(text: String, isFinal: Bool)] {
-        guard !pendingChunks.isEmpty else { return [] }
-        let drained = pendingChunks
-        pendingChunks.removeAll(keepingCapacity: true)
-        return drained
-    }
-
-    private func finishPass(update: RichMarkdownStreamUpdate?, renderedWidth: CGFloat) {
-        inFlightTask = nil
-        guard !isCancelled, let view else { return }
-
-        if let update {
-            view.apply(update.layout)
-            if update.isComplete {
-                isComplete = true
-                stopDisplayLink()
-                if managedStreamingAnimation {
-                    view.animatesStreamingChanges = false
-                    managedStreamingAnimation = false
+            if let update {
+                view.apply(update.layout)
+                if update.isComplete {
+                    self.isComplete = true
+                    self.stopDisplayLink()
+                    if self.options.animatesStreamingChanges { view.animatesStreamingChanges = false }
                 }
+                self.onUpdate?(update)
             }
-            onUpdate?(update)
-        }
 
-        let latestWidth = currentWidth
-        if latestWidth > 0, abs(latestWidth - renderedWidth) > 0.5 {
-            needsRelayout = true
-        }
-
-        if case .immediate = options.pacing {
-            if !pendingChunks.isEmpty || needsRelayout {
-                runImmediatePassIfNeeded()
-            }
-        } else if isComplete, needsRelayout {
-            runImmediatePassIfNeeded()
+            if self.currentWidth > 0, abs(self.currentWidth - width) > 0.5 { self.needsRelayout = true }
+            if timestamp == nil, !self.pending.isEmpty || self.needsRelayout { self.runPass(at: nil) }
         }
     }
 }
 
 private final class DisplayLinkProxy: NSObject {
     weak var target: RichMarkdownStreamSession?
-
-    init(target: RichMarkdownStreamSession) {
-        self.target = target
-    }
+    init(target: RichMarkdownStreamSession) { self.target = target }
 
     @objc func tick(_ link: CADisplayLink) {
-        MainActor.assumeIsolated {
-            target?.handleDisplayLinkTick(link)
-        }
+        MainActor.assumeIsolated { target?.runPass(at: link.targetTimestamp) }
     }
 }
 
@@ -284,133 +195,75 @@ private actor Pipeline {
     private let configuration: RichContentRenderingConfiguration
     private let resolver: (any RichContentPresentationResolving)?
 
-    private var latestDocument: RichContentDocument?
-    private var latestVisibleCount = 0
-    private var latestAvailableCount = 0
-    private var streamFinished = false
+    private var lastFrame: RichContentRevealResult?
+    private var isFinished = false
     private var lastWidth: CGFloat = 0
     private var lastTraits: UITraitCollection?
 
     init(options: RichMarkdownStreamOptions) {
-        self.stream = RichMarkdownStream(
-            documentID: options.documentID,
-            imageSize: options.imageSize,
-            previews: options.previews
-        )
-        self.renderer = RichContentRenderer(registry: options.registry)
-        self.configuration = options.renderingConfiguration
-        self.resolver = options.resolver
-        if case let .typewriter(unitsPerSecond, maximumStep, revealsMathSource) = options.pacing {
-            self.writer = RichContentTypewriter(
-                unitsPerSecond: unitsPerSecond,
-                maximumStep: maximumStep,
-                revealsMathSource: revealsMathSource
-            )
+        stream = RichMarkdownStream(documentID: options.documentID, imageSize: options.imageSize, previews: options.previews)
+        renderer = RichContentRenderer(registry: options.registry)
+        configuration = options.renderingConfiguration
+        resolver = options.resolver
+        if case let .typewriter(ups, maxStep, math) = options.pacing {
+            writer = RichContentTypewriter(unitsPerSecond: ups, maximumStep: maxStep, revealsMathSource: math)
         }
     }
 
-    func stepImmediate(
+    func step(
         chunks: [(text: String, isFinal: Bool)],
+        at timestamp: TimeInterval?,
         width: CGFloat,
         traits: UITraitCollection
     ) -> RichMarkdownStreamUpdate? {
-        var didChangeDocument = false
+        var didReceive = false
         for chunk in chunks {
             let update = stream.append(chunk.text, isFinal: chunk.isFinal)
-            latestDocument = update.document
-            if chunk.isFinal {
-                streamFinished = true
+            writer?.receive(update.document, replaceFrom: update.replaceFrom, isFinal: chunk.isFinal)
+            if writer == nil {
+                let units = RichContentDocumentRevealProjector().unitCount(in: update.document)
+                lastFrame = RichContentRevealResult(document: update.document, visibleUnitCount: units, totalUnitCount: units)
             }
-            didChangeDocument = true
+            if chunk.isFinal { isFinished = true }
+            didReceive = true
         }
 
-        guard let document = latestDocument else { return nil }
         let geometryChanged = abs(lastWidth - width) > 0.5 || lastTraits != traits
-        guard didChangeDocument || geometryChanged else { return nil }
-
-        let unitCount = RichContentDocumentRevealProjector().unitCount(in: document)
-        latestVisibleCount = unitCount
-        latestAvailableCount = unitCount
-        return render(
-            document: document,
-            visibleUnitCount: unitCount,
-            availableUnitCount: unitCount,
-            isComplete: streamFinished,
-            width: width,
-            traits: traits
-        )
-    }
-
-    func stepTypewriter(
-        chunks: [(text: String, isFinal: Bool)],
-        at timestamp: TimeInterval,
-        width: CGFloat,
-        traits: UITraitCollection
-    ) -> RichMarkdownStreamUpdate? {
-        guard var writer else { return nil }
-        for chunk in chunks {
-            let update = stream.append(chunk.text, isFinal: chunk.isFinal)
-            writer.receive(update.document, replaceFrom: update.replaceFrom, isFinal: chunk.isFinal)
-            if chunk.isFinal {
-                streamFinished = true
+        if let timestamp, var writer {
+            if let next = writer.frame(at: timestamp) {
+                lastFrame = next
+            } else if !geometryChanged {
+                self.writer = writer
+                return nil
             }
-        }
-
-        let nextFrame = writer.frame(at: timestamp)
-        let isComplete = writer.isComplete
-        self.writer = writer
-
-        if let nextFrame {
-            latestDocument = nextFrame.document
-            latestVisibleCount = nextFrame.visibleUnitCount
-            latestAvailableCount = nextFrame.totalUnitCount
-        } else if abs(lastWidth - width) <= 0.5 && lastTraits == traits {
+            self.writer = writer
+        } else if !didReceive && !geometryChanged {
             return nil
         }
 
-        guard let document = latestDocument else { return nil }
-        return render(
-            document: document,
-            visibleUnitCount: latestVisibleCount,
-            availableUnitCount: latestAvailableCount,
-            isComplete: isComplete,
-            width: width,
-            traits: traits
-        )
-    }
-
-    private func render(
-        document: RichContentDocument,
-        visibleUnitCount: Int,
-        availableUnitCount: Int,
-        isComplete: Bool,
-        width: CGFloat,
-        traits: UITraitCollection
-    ) -> RichMarkdownStreamUpdate? {
-        guard !Task.isCancelled else { return nil }
+        guard let frame = lastFrame, !Task.isCancelled else { return nil }
+        let complete = writer?.isComplete ?? isFinished
         lastWidth = width
         lastTraits = traits
+
         var layout: RichTextLayout?
         traits.performAsCurrent {
             let snapshot = renderer.render(
-                document: document,
+                document: frame.document,
                 constrainedWidth: width,
                 configuration: configuration,
                 resolver: resolver,
-                streaming: !isComplete
+                streaming: !complete
             ).snapshot
-            layout = engine.layout(
-                snapshot: snapshot,
-                constrainedTo: CGSize(width: width, height: .greatestFiniteMagnitude)
-            )
+            layout = engine.layout(snapshot: snapshot, constrainedTo: CGSize(width: width, height: .greatestFiniteMagnitude))
         }
         guard let layout else { return nil }
         return RichMarkdownStreamUpdate(
-            document: document,
+            document: frame.document,
             layout: layout,
-            visibleUnitCount: visibleUnitCount,
-            availableUnitCount: availableUnitCount,
-            isComplete: isComplete
+            visibleUnitCount: frame.visibleUnitCount,
+            availableUnitCount: frame.totalUnitCount,
+            isComplete: complete
         )
     }
 }

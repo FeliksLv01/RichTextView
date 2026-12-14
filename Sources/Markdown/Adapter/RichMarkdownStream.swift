@@ -69,10 +69,28 @@ public struct RichMarkdownStream {
         if let previous, previous.delta.replaceFrom == delta.replaceFrom, previous.delta.blocks == delta.blocks {
             return Update(document: previous.document, replaceFrom: previous.document.root.children.count)
         }
-        var draft = self
-        let update = draft.convert(delta, isFinal: false)
+        let update = previewUpdate(for: delta)
         previous = Preview(delta: delta, document: update.document, start: update.replaceFrom)
         return Update(document: update.document, replaceFrom: min(changed, update.replaceFrom))
+    }
+
+    private func previewUpdate(for delta: MarkdownStream.Update) -> Update {
+        let start = delta.replaceFrom
+        let firstChild = offsets[start]
+        let context = RichMarkdownConversionContext(documentID: documentID, streaming: true)
+        var tailNodes: [RichContentNode] = []
+        tailNodes.reserveCapacity(delta.blocks.count)
+        for (offset, block) in delta.blocks.enumerated() {
+            tailNodes.append(contentsOf: parser.convert(.block(block), context: context.appendingPath(start + offset)))
+        }
+        var previewChildren: [RichContentNode] = []
+        previewChildren.reserveCapacity(firstChild + tailNodes.count)
+        previewChildren.append(contentsOf: children[..<firstChild])
+        previewChildren.append(contentsOf: tailNodes)
+        return Update(
+            document: RichContentDocument(id: documentID, children: previewChildren),
+            replaceFrom: firstChild
+        )
     }
 
     private mutating func convert(_ delta: MarkdownStream.Update, isFinal: Bool) -> Update {

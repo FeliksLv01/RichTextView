@@ -359,9 +359,9 @@ enum ExampleCase: String, CaseIterable {
         let renderer = RichContentRenderer()
         let session = RichTextLayoutEngine.IncrementalSession()
         var elements: [RichElement] = []
-        // Publish two stations before building any wide tables, then batch the remaining work.
+        // Publish the first screen immediately, then finish the remaining document in one pass.
         var first = 1
-        for last in [2, 8, 16, 24, 32, 40, 48] {
+        for last in [2, 48] {
             guard !Task.isCancelled else { return }
             let chunk = (first == 1 ? "" : "\n\n") + fieldNotes(first...last)
             let update = stream.append(chunk, isFinal: last == 48)

@@ -6,14 +6,22 @@ private func textFingerprint(_ text: NSAttributedString, length: Int) -> Int {
     var hash = Hasher()
     hash.combine(length)
     let range = NSRange(location: 0, length: length)
-    let string = text.string as NSString
-    hash.combine(string.substring(with: range))
+    if length == text.length {
+        hash.combine(text.string)
+    } else {
+        hash.combine((text.string as NSString).substring(with: range))
+    }
     text.enumerateAttributes(in: range) { attributes, runRange, _ in
         hash.combine(runRange)
-        for key in attributes.keys.sorted(by: { $0.rawValue < $1.rawValue }) {
-            hash.combine(key)
-            hash.combine((attributes[key] as? NSObject)?.hash)
+        hash.combine(attributes.count)
+        var attributeDigest = 0
+        for (key, value) in attributes {
+            var pair = Hasher()
+            pair.combine(key)
+            pair.combine((value as? NSObject)?.hash)
+            attributeDigest ^= pair.finalize()
         }
+        hash.combine(attributeDigest)
     }
     return hash.finalize()
 }
