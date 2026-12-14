@@ -52,7 +52,7 @@ Import each module by its product name.
 | Swift syntax highlighting | `RichTextViewHighlighting` |
 | LaTeX typesetting | `RichTextViewMath` |
 
-The Markdown adapter uses [MarkdownSyntax 0.1.0](https://github.com/FeliksLv01/MarkdownSyntax/tree/0.1.0)
+The Markdown adapter uses [MarkdownSyntax 0.2.0](https://github.com/FeliksLv01/MarkdownSyntax/tree/0.2.0)
 through SwiftPM. It recognizes math nodes and requires double tildes for strikethrough.
 The optional highlighting and math products use pinned static
 XCFrameworks from [RichTextViewBinaries](https://github.com/FeliksLv01/RichTextViewBinaries).

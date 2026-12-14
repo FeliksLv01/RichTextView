@@ -89,7 +89,7 @@ is accepted but does not currently drive parsing or reuse. Markdown node IDs
 are based on AST paths, so inserting a block before an existing block can
 change the latter's ID.
 
-The adapter uses MarkdownSyntax 0.1.x with its standard options. Inline and
+The adapter uses MarkdownSyntax 0.2.x with its standard options. Inline and
 display math map to `RichMathContent`. Single tildes stay literal. When
 streaming, each code block's `isClosed` flag determines whether to follow
 its tail, including inside quotes and lists.

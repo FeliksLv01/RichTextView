@@ -47,5 +47,5 @@ with embedded math fonts.
 
 ## MarkdownSyntax
 
-RichTextViewMarkdown depends on [MarkdownSyntax](https://github.com/FeliksLv01/MarkdownSyntax/tree/0.1.0)
+RichTextViewMarkdown depends on [MarkdownSyntax](https://github.com/FeliksLv01/MarkdownSyntax/tree/0.2.0)
 through Swift Package Manager.
