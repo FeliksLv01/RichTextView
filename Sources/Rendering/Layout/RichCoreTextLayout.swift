@@ -184,20 +184,22 @@ final class RichCoreTextLayout: @unchecked Sendable {
         guard string.length > 0 else { return nil }
         let index = min(max(0, position), string.length - 1)
         let separators = CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters)
-        if let scalar = UnicodeScalar(string.character(at: index)), separators.contains(scalar) {
-            return string.rangeOfComposedCharacterSequence(at: index)
+        func isSeparator(_ range: NSRange) -> Bool {
+            string.substring(with: range).unicodeScalars.allSatisfy(separators.contains)
         }
-        var lower = index
-        var upper = index + 1
-        while lower > 0,
-              let scalar = UnicodeScalar(string.character(at: lower - 1)),
-              !separators.contains(scalar) {
-            lower -= 1
+        let current = string.rangeOfComposedCharacterSequence(at: index)
+        if isSeparator(current) { return current }
+        var lower = current.location
+        var upper = NSMaxRange(current)
+        while lower > 0 {
+            let previous = string.rangeOfComposedCharacterSequence(at: lower - 1)
+            if isSeparator(previous) { break }
+            lower = previous.location
         }
-        while upper < string.length,
-              let scalar = UnicodeScalar(string.character(at: upper)),
-              !separators.contains(scalar) {
-            upper += 1
+        while upper < string.length {
+            let next = string.rangeOfComposedCharacterSequence(at: upper)
+            if isSeparator(next) { break }
+            upper = NSMaxRange(next)
         }
         return NSRange(location: lower, length: max(1, upper - lower))
     }
@@ -205,15 +207,27 @@ final class RichCoreTextLayout: @unchecked Sendable {
     func closestPosition(to point: CGPoint) -> Int? {
         guard let index = closestLineIndex(to: point) else { return nil }
         let line = lines[index]
+        let bounds = visibleLineRange(for: line)
         let relative = CGPoint(x: max(0, point.x - line.frame.minX), y: 0)
         let position = CTLineGetStringIndexForPosition(linesForCurrentThread()[index], relative)
-        guard position != kCFNotFound else { return NSMaxRange(line.range) }
+        guard position != kCFNotFound else { return NSMaxRange(bounds) }
         let sourceIndex = line.stringIndexOffset + position
-        return min(NSMaxRange(line.range), max(line.range.location, sourceIndex))
+        return min(NSMaxRange(bounds), max(bounds.location, sourceIndex))
     }
 
     func lineRange(at point: CGPoint) -> NSRange? {
-        closestLineIndex(to: point).map { lines[$0].range }
+        closestLineIndex(to: point).map { visibleLineRange(for: lines[$0]) }
+    }
+
+    private func visibleLineRange(for line: LineFragment) -> NSRange {
+        let string = attributedText.string as NSString
+        var range = line.range
+        while range.length > 0,
+              let scalar = UnicodeScalar(string.character(at: NSMaxRange(range) - 1)),
+              CharacterSet.newlines.contains(scalar) {
+            range.length -= 1
+        }
+        return range.length > 0 ? range : line.range
     }
 
     func paragraphRange(at point: CGPoint) -> NSRange? {

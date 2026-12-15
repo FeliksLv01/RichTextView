@@ -1327,9 +1327,279 @@ final class RichSelectionTests: XCTestCase {
         XCTAssertFalse(carousel.canCancelContentTouches)
     }
 
+    func testHandleDragPreservesCaretOffsetAcrossAdjacentLines() throws {
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 400))
+        let view = RichTextView(frame: CGRect(x: 0, y: 0, width: 220, height: 300))
+        view.laysOutAsynchronously = false
+        window.addSubview(view)
+        view.font = .systemFont(ofSize: 16)
+        view.initialSelectionPolicy = .currentLine
+        view.text = "Alpha line one\nBravo line two\nCharlie line three"
+
+        let runBox = try XCTUnwrap(view.currentLayout?.textRunBoxes.first)
+        XCTAssertEqual(runBox.layout.lines.count, 3)
+        let middleLine = runBox.layout.lines[1]
+        let controller = try enableSelection(in: view)
+        controller.beginLongPress(at: CGPoint(x: middleLine.frame.midX, y: middleLine.frame.midY))
+        controller.finishInteraction()
+        XCTAssertEqual(view.currentSelection?.plainText, "Bravo line two")
+
+        let overlay = try XCTUnwrap(window.subviews.first { $0 is RichSelectionHandleOverlay } as? RichSelectionHandleOverlay)
+        let startHandle = try XCTUnwrap(overlay.subviews.compactMap { $0 as? RichSelectionHandleView }.first { $0.kind == .start })
+        let endHandle = try XCTUnwrap(overlay.subviews.compactMap { $0 as? RichSelectionHandleView }.first { $0.kind == .end })
+
+        let startPan = SyntheticPanGesture(target: controller, action: #selector(RichSelectionController.handlePan(_:)))
+        startHandle.addGestureRecognizer(startPan)
+        // Top dot of start handle sits above line 2 (closer to line 1 vertically).
+        let startGrab = startHandle.convert(CGPoint(x: startHandle.bounds.midX, y: startHandle.bounds.minY + 4), to: window)
+        startPan.simulatedWindowPoint = startGrab
+        startPan.simulatedState = .began
+        controller.handlePan(startPan)
+        startPan.simulatedWindowPoint = CGPoint(x: startGrab.x + 24, y: startGrab.y)
+        startPan.simulatedState = .changed
+        controller.handlePan(startPan)
+        startPan.simulatedState = .ended
+        controller.handlePan(startPan)
+
+        let afterStartDrag = try XCTUnwrap(view.currentSelection)
+        XCTAssertGreaterThan(afterStartDrag.globalRange.location, middleLine.range.location)
+        XCTAssertLessThan(afterStartDrag.globalRange.location, NSMaxRange(middleLine.range))
+        XCTAssertFalse(afterStartDrag.plainText.contains("Alpha"))
+
+        let endPan = SyntheticPanGesture(target: controller, action: #selector(RichSelectionController.handlePan(_:)))
+        endHandle.addGestureRecognizer(endPan)
+        // Bottom dot of end handle sits below line 2 (closer to line 3 vertically).
+        let endGrab = endHandle.convert(CGPoint(x: endHandle.bounds.midX, y: endHandle.bounds.maxY - 4), to: window)
+        endPan.simulatedWindowPoint = endGrab
+        endPan.simulatedState = .began
+        controller.handlePan(endPan)
+        endPan.simulatedWindowPoint = CGPoint(x: endGrab.x - 24, y: endGrab.y)
+        endPan.simulatedState = .changed
+        controller.handlePan(endPan)
+        endPan.simulatedState = .ended
+        controller.handlePan(endPan)
+
+        let afterEndDrag = try XCTUnwrap(view.currentSelection)
+        XCTAssertLessThanOrEqual(NSMaxRange(afterEndDrag.globalRange), NSMaxRange(middleLine.range))
+        XCTAssertFalse(afterEndDrag.plainText.contains("Charlie"))
+    }
+
+    func testHorizontalDragPastShortHeadingStaysOnHeadingLine() throws {
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 400))
+        let view = RichTextView(frame: CGRect(x: 0, y: 0, width: 320, height: 300))
+        view.laysOutAsynchronously = false
+        window.addSubview(view)
+        view.initialSelectionPolicy = .word
+        let doc = RichContentDocument(id: "heading-doc", children: [
+            RichContentNode(
+                id: "heading",
+                type: .heading,
+                content: RichHeadingContent(level: 1),
+                children: [.text(id: "h-text", "Hi")]
+            ),
+            .paragraph(
+                id: "body",
+                text: "This is a much wider paragraph underneath the heading that extends all the way to the right."
+            )
+        ])
+        view.setContent(doc)
+        let headingBox = try XCTUnwrap(view.currentLayout?.textRunBoxes.first)
+        let controller = try enableSelection(in: view)
+        controller.beginLongPress(at: CGPoint(x: headingBox.frame.minX + 2, y: headingBox.frame.midY))
+        controller.extendSelection(to: CGPoint(x: 280, y: headingBox.frame.midY))
+        XCTAssertEqual(view.currentSelection?.plainText, "Hi")
+    }
+
+    func testEmojiSurrogateBoundariesAndCollapsedDragDoNotDropSelection() throws {
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 300))
+        let view = RichTextView(frame: CGRect(x: 0, y: 0, width: 320, height: 200))
+        view.laysOutAsynchronously = false
+        window.addSubview(view)
+        view.font = .systemFont(ofSize: 20)
+        view.initialSelectionPolicy = .allContent
+        let controller = try enableSelection(in: view)
+
+        view.text = "Hello 👋"
+        let firstBox = try XCTUnwrap(view.currentLayout?.textRunBoxes.first)
+        controller.beginLongPress(at: CGPoint(x: firstBox.frame.minX + 4, y: firstBox.frame.midY))
+        controller.finishInteraction()
+        controller.beginHandleDrag(.start, at: CGPoint(x: firstBox.frame.minX, y: firstBox.frame.midY))
+        controller.extendSelection(to: CGPoint(x: firstBox.frame.maxX + 20, y: firstBox.frame.midY))
+        XCTAssertEqual(view.currentSelection?.plainText, "👋")
+        XCTAssertEqual(view.currentSelection?.globalRange, NSRange(location: 6, length: 2))
+        controller.finishInteraction()
+        view.clearTextSelection()
+
+        view.text = "👋 World"
+        let secondBox = try XCTUnwrap(view.currentLayout?.textRunBoxes.first)
+        controller.beginLongPress(at: CGPoint(x: secondBox.frame.minX + 4, y: secondBox.frame.midY))
+        controller.finishInteraction()
+        controller.beginHandleDrag(.end, at: CGPoint(x: secondBox.frame.maxX, y: secondBox.frame.midY))
+        controller.extendSelection(to: CGPoint(x: secondBox.frame.minX - 10, y: secondBox.frame.midY))
+        XCTAssertEqual(view.currentSelection?.plainText, "👋")
+        XCTAssertEqual(view.currentSelection?.globalRange, NSRange(location: 0, length: 2))
+    }
+
+    func testSubviewLongPressSelectsTableAndIgnoresControls() throws {
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 400))
+        let view = RichTextView(frame: CGRect(x: 0, y: 0, width: 320, height: 300))
+        view.laysOutAsynchronously = false
+        window.addSubview(view)
+        view.initialSelectionPolicy = .currentLine
+
+        let cell = RichContentNode(id: "cell", type: .tableCell, children: [.paragraph(id: "p", text: "Cell")])
+        let row = RichContentNode(id: "row", type: .tableRow, children: [cell])
+        view.setContent(RichContentDocument(id: "doc", children: [RichContentNode(id: "table", type: .table, children: [row])]))
+        view.layoutIfNeeded()
+
+        let tableBox = try XCTUnwrap(view.currentLayout?.attachmentRunBoxes.first)
+        let canvas = try XCTUnwrap(view.subviews.compactMap { ($0 as? RichTableView)?.canvas }.first)
+        let controller = try enableSelection(in: view)
+        let press = try XCTUnwrap(view.gestureRecognizers?.first { $0 is UILongPressGestureRecognizer })
+        XCTAssertTrue(controller.gestureRecognizer(press, shouldReceive: StubTouch(view: canvas)))
+        let control = UIControl()
+        view.addSubview(control)
+        XCTAssertFalse(controller.gestureRecognizer(press, shouldReceive: StubTouch(view: control)))
+
+        controller.beginLongPress(at: CGPoint(x: tableBox.contentFrame.midX, y: tableBox.contentFrame.midY))
+        XCTAssertEqual(view.currentSelection?.plainText, "Cell")
+    }
+
+    func testHandleOverlayTapDismissesSelectionAndHitAreaIsBounded() throws {
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 300))
+        let view = RichTextView(frame: CGRect(x: 20, y: 40, width: 200, height: 120))
+        view.laysOutAsynchronously = false
+        window.addSubview(view)
+        view.text = "Hi"
+        let controller = try enableSelection(in: view)
+        controller.beginLongPress(at: CGPoint(x: 4, y: 6))
+        controller.finishInteraction()
+
+        let overlay = try XCTUnwrap(window.subviews.first { $0 is RichSelectionHandleOverlay } as? RichSelectionHandleOverlay)
+        XCTAssertTrue(overlay.gestureRecognizers?.contains { $0 is UITapGestureRecognizer } == true)
+        let farPoint = view.convert(CGPoint(x: 4, y: 60), to: window)
+        XCTAssertFalse(view.isSelectionHandleTouch(atWindowPoint: farPoint))
+
+        controller.handleOverlayTap()
+        XCTAssertNil(view.currentSelection)
+        XCTAssertNil(overlay.superview)
+    }
+
+    func testWrapAndCollapseCodeBlockExcludesHeaderAndFooterFromSelection() throws {
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 800))
+        let view = RichTextView(frame: CGRect(x: 0, y: 0, width: 320, height: 700))
+        view.laysOutAsynchronously = false
+        window.addSubview(view)
+        view.initialSelectionPolicy = .allContent
+
+        let code = (1...20).map { "let line\($0) = \($0)" }.joined(separator: "\n")
+        let doc = RichContentDocument(id: "code-doc", children: [
+            .paragraph(id: "before", text: "Before"),
+            RichContentNode(
+                id: "snippet",
+                type: .codeBlock,
+                content: RichCodeBlockContent(language: "swift"),
+                children: [RichContentNode(id: "code-text", type: .text, content: RichTextContent(text: code))]
+            ),
+            .paragraph(id: "after", text: "After")
+        ])
+        view.setContent(doc)
+        let layout = try XCTUnwrap(view.currentLayout)
+        let headerBox = try XCTUnwrap(layout.textRunBoxes.first { $0.id.hasSuffix("/language") })
+        let footerBox = try XCTUnwrap(layout.textRunBoxes.first { $0.id.hasSuffix("/view-all") })
+        let beforeBox = try XCTUnwrap(layout.textRunBoxes.first { $0.id == "before" })
+        XCTAssertFalse(headerBox.isSelectable)
+        XCTAssertFalse(footerBox.isSelectable)
+
+        let controller = try enableSelection(in: view)
+        controller.beginLongPress(at: CGPoint(x: headerBox.frame.midX, y: headerBox.frame.midY))
+        XCTAssertNil(view.currentSelection)
+        controller.beginLongPress(at: CGPoint(x: footerBox.frame.midX, y: footerBox.frame.midY))
+        XCTAssertNil(view.currentSelection)
+        let footerRegion = try XCTUnwrap(layout.interactiveRegions.first { $0.elementID == footerBox.id })
+        let footerRect = try XCTUnwrap(footerRegion.rects.first)
+        XCTAssertEqual(view.action(at: CGPoint(x: footerRect.midX, y: footerRect.midY)), footerRegion.action)
+
+        controller.beginLongPress(at: CGPoint(x: beforeBox.frame.midX, y: beforeBox.frame.midY))
+        let selection = try XCTUnwrap(view.currentSelection)
+        XCTAssertEqual(selection.plainText, "Before\n\(code)\nAfter")
+        XCTAssertFalse(selection.fragments.contains { $0.elementID.hasSuffix("/language") || $0.elementID.hasSuffix("/view-all") })
+        let highlight = try XCTUnwrap(view.subviews.first { $0 is RichSelectionHighlightView })
+        let path = try XCTUnwrap((highlight.layer as? CAShapeLayer)?.path)
+        XCTAssertFalse(path.contains(CGPoint(x: headerBox.frame.minX + 4, y: headerBox.frame.midY)))
+        XCTAssertFalse(path.contains(CGPoint(x: footerBox.frame.midX, y: footerBox.frame.midY)))
+    }
+
+    func testInlineAttachmentSelectionCopiesInlineWithoutDuplicateRects() throws {
+        final class InlineProvider: RichAttachmentViewProvider {
+            func makeView() -> UIView { UIView() }
+            func updateView(_ view: UIView) {}
+        }
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 200))
+        let view = RichTextView(frame: CGRect(x: 0, y: 0, width: 320, height: 120))
+        view.laysOutAsynchronously = false
+        window.addSubview(view)
+        view.initialSelectionPolicy = .allContent
+
+        let font = UIFont.systemFont(ofSize: 16)
+        let prefix = RichTextElement(id: "prefix", attributedText: NSAttributedString(string: "Hello ", attributes: [.font: font]))
+        let badge = RichAttachmentElement(
+            id: "tag",
+            metrics: RichAttachmentMetrics(size: CGSize(width: 24, height: 18)),
+            font: font,
+            reuseIdentifier: "inline-tag",
+            provider: InlineProvider(),
+            copyText: "<tag>",
+            isSelectable: true,
+            display: .inline
+        )
+        let suffix = RichTextElement(id: "suffix", attributedText: NSAttributedString(string: " world", attributes: [.font: font]))
+        let snapshot = RichElementSnapshot(root: RichContainerElement(id: "root", children: [prefix, badge, suffix]))
+        view.apply(snapshot)
+
+        let controller = try enableSelection(in: view)
+        let textBox = try XCTUnwrap(view.currentLayout?.textRunBoxes.first)
+        XCTAssertTrue(view.currentLayout?.attachmentRunBoxes.first?.isInlineOverlay == true)
+        controller.beginLongPress(at: CGPoint(x: textBox.frame.minX + 4, y: textBox.frame.midY))
+        XCTAssertEqual(view.currentSelection?.plainText, "Hello <tag> world")
+
+        let highlight = try XCTUnwrap(view.subviews.first { $0 is RichSelectionHighlightView })
+        let path = try XCTUnwrap((highlight.layer as? CAShapeLayer)?.path)
+        var subpathCount = 0
+        path.applyWithBlock { element in
+            if element.pointee.type == .moveToPoint { subpathCount += 1 }
+        }
+        XCTAssertEqual(subpathCount, 1)
+    }
+
     private func enableSelection(in view: RichTextView) throws -> RichSelectionController {
         view.isTextSelectionEnabled = true
         let press = try XCTUnwrap(view.gestureRecognizers?.first { $0 is UILongPressGestureRecognizer })
         return try XCTUnwrap(press.delegate as? RichSelectionController)
     }
+}
+
+private final class SyntheticPanGesture: UIPanGestureRecognizer {
+    var simulatedState: UIGestureRecognizer.State = .possible
+    var simulatedWindowPoint: CGPoint = .zero
+
+    override var state: UIGestureRecognizer.State {
+        get { simulatedState }
+        set { simulatedState = newValue }
+    }
+
+    override func location(in view: UIView?) -> CGPoint {
+        view.map { $0.convert(simulatedWindowPoint, from: nil) } ?? simulatedWindowPoint
+    }
+}
+
+private final class StubTouch: UITouch {
+    private let targetView: UIView
+
+    init(view: UIView) {
+        targetView = view
+        super.init()
+    }
+
+    override var view: UIView? { targetView }
 }

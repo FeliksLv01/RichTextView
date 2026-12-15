@@ -80,6 +80,7 @@ public final class RichTextRunBox: RichRunBox, @unchecked Sendable {
     let interactiveRegions: [RichInteractiveRegion]
     public let segments: [RichTextSegment]
     public let globalRange: NSRange
+    let isSelectable: Bool
 
     init(
         id: String,
@@ -87,10 +88,12 @@ public final class RichTextRunBox: RichRunBox, @unchecked Sendable {
         text: NSAttributedString,
         layout: RichCoreTextLayout,
         segments: [RichTextSegment],
-        globalRange: NSRange
+        globalRange: NSRange,
+        isSelectable: Bool = true
     ) {
         self.text = text
         self.layout = layout
+        self.isSelectable = isSelectable
         interactiveRegions = segments.flatMap { segment in
             segment.actionRanges(in: text).compactMap { action, range in
                 let rects = layout.interactiveRects(for: range).map {
@@ -147,6 +150,7 @@ public final class RichAttachmentRunBox: RichRunBox, @unchecked Sendable {
     public let element: RichAttachmentElement
     public let contentFrame: CGRect
     public let globalRange: NSRange
+    var isInlineOverlay = false
 
     public init(
         element: RichAttachmentElement,

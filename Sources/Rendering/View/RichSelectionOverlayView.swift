@@ -38,6 +38,7 @@ enum RichSelectionHandleKind { case start, end }
 
 final class RichSelectionHandleView: UIView {
     let kind: RichSelectionHandleKind
+    let panGesture: UIPanGestureRecognizer
     private static let diameter: CGFloat = 16.5
     private static let endpointOffset: CGFloat = 5.25
     private lazy var dotLayer: CALayer = {
@@ -57,9 +58,10 @@ final class RichSelectionHandleView: UIView {
 
     init(kind: RichSelectionHandleKind, target: AnyObject, action: Selector) {
         self.kind = kind
-        super.init(frame: .zero)
         let pan = UIPanGestureRecognizer(target: target, action: action)
         pan.maximumNumberOfTouches = 1
+        self.panGesture = pan
+        super.init(frame: .zero)
         addGestureRecognizer(pan)
         layer.addSublayer(stemLayer)
         layer.addSublayer(dotLayer)
@@ -89,7 +91,7 @@ final class RichSelectionHandleView: UIView {
     }
 
     override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
-        bounds.insetBy(dx: -38, dy: -30).contains(point)
+        bounds.insetBy(dx: -16, dy: -12).contains(point)
     }
 
     func distanceToEndpoint(from point: CGPoint) -> CGFloat {
@@ -111,11 +113,15 @@ final class RichSelectionHandleOverlay: UIView {
     private let startHandle: RichSelectionHandleView
     private let endHandle: RichSelectionHandleView
 
-    init(target: AnyObject, action: Selector) {
-        startHandle = RichSelectionHandleView(kind: .start, target: target, action: action)
-        endHandle = RichSelectionHandleView(kind: .end, target: target, action: action)
+    init(target: AnyObject, panAction: Selector, tapAction: Selector) {
+        startHandle = RichSelectionHandleView(kind: .start, target: target, action: panAction)
+        endHandle = RichSelectionHandleView(kind: .end, target: target, action: panAction)
         super.init(frame: .zero)
         clipsToBounds = true
+        let tap = UITapGestureRecognizer(target: target, action: tapAction)
+        tap.require(toFail: startHandle.panGesture)
+        tap.require(toFail: endHandle.panGesture)
+        addGestureRecognizer(tap)
         addSubview(startHandle)
         addSubview(endHandle)
     }

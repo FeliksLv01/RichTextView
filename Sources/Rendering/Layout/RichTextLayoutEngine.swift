@@ -33,6 +33,7 @@ public final class RichTextLayoutEngine: @unchecked Sendable {
     private struct InlineContent {
         let id: String
         let isCacheable: Bool
+        let isSelectable: Bool
         let text: NSAttributedString
         let textWithActions: NSAttributedString?
         let segments: [LocalSegment]
@@ -156,6 +157,9 @@ public final class RichTextLayoutEngine: @unchecked Sendable {
         if !isRoot, canFlattenAsInline(container, width: state.width), container.contentInsets == .zero,
            container.decoration == nil {
             state.flushInline(using: self)
+            let previousSelectable = state.isSelectable
+            state.isSelectable = state.isSelectable && container.isTextSelectable
+            defer { state.isSelectable = previousSelectable }
             if let run = reusableRun(for: container, state: state) {
                 state.append(run)
                 state.globalTextLocation += run.globalRange.length + 1
@@ -168,6 +172,8 @@ public final class RichTextLayoutEngine: @unchecked Sendable {
         }
 
         state.flushInline(using: self)
+        let previousSelectable = state.isSelectable
+        state.isSelectable = state.isSelectable && container.isTextSelectable
         let originalX = state.originX
         let originalWidth = state.width
         let decorationStartY = state.cursorY
@@ -177,7 +183,10 @@ public final class RichTextLayoutEngine: @unchecked Sendable {
 
         var appendedBlock = false
         for child in container.children {
-            if Self.shouldCancel { return }
+            if Self.shouldCancel {
+                state.isSelectable = previousSelectable
+                return
+            }
             if child.display == .inline {
                 if let latex = child as? RichLatexElement, latex.size.width > state.width {
                     state.flushInline(using: self)
@@ -197,6 +206,7 @@ public final class RichTextLayoutEngine: @unchecked Sendable {
             appendedBlock = true
         }
         state.flushInline(using: self)
+        state.isSelectable = previousSelectable
         state.cursorY += max(0, container.contentInsets.bottom)
         let decorationEndY = state.cursorY
         state.originX = originalX
@@ -368,7 +378,8 @@ public final class RichTextLayoutEngine: @unchecked Sendable {
         let key = slot(rootID: state.rootID, id: block.id, width: state.width)
         return lock.withLock {
             guard let entry = slots[key], entry.width == state.width, entry.block === block,
-                  let run = entry.run, run.globalRange.location == state.globalTextLocation,
+                  let run = entry.run, run.isSelectable == state.isSelectable,
+                  run.globalRange.location == state.globalTextLocation,
                   run.frame.origin == CGPoint(x: state.originX, y: state.cursorY) else { return nil }
             access &+= 1
             slots[key]?.lastAccess = access
@@ -453,6 +464,7 @@ public final class RichTextLayoutEngine: @unchecked Sendable {
         private var maximumNumberOfLines = 0
         private var lineBreakMode: NSLineBreakMode = .byWordWrapping
         private var isCacheable: Bool
+        private var isSelectable = true
 
         init(isCacheable: Bool = true) {
             self.isCacheable = isCacheable
@@ -460,6 +472,7 @@ public final class RichTextLayoutEngine: @unchecked Sendable {
 
         mutating func append(_ element: RichElement) {
             if RichTextLayoutEngine.shouldCancel { return }
+            if !element.isTextSelectable { isSelectable = false }
             hasher.combine(element.id)
             let action = (element as? RichActionElement)?.action
             switch element {
@@ -587,9 +600,11 @@ public final class RichTextLayoutEngine: @unchecked Sendable {
                 drawingText = copy
                 stop.pointee = true
             }
+            hasher.combine(isSelectable)
             return InlineContent(
                 id: id,
                 isCacheable: isCacheable,
+                isSelectable: isSelectable,
                 // The builder is finished. Only a cache miss needs an immutable copy,
                 // which RichCoreTextLayout takes before the text escapes into the cache.
                 text: drawingText ?? text,
@@ -612,6 +627,7 @@ public final class RichTextLayoutEngine: @unchecked Sendable {
         var maximumWidth: CGFloat = 0
         var codeBlockTextByID: [String: String] = [:]
         var globalTextLocation = 0
+        var isSelectable = true
         var runBoxes: [RichRunBox] = []
         var lines: [RichLineBox] = []
         private var inlineElements: [RichElement] = []
@@ -666,7 +682,8 @@ public final class RichTextLayoutEngine: @unchecked Sendable {
                 text: content.textWithActions ?? layout.attributedText,
                 layout: layout,
                 segments: segments,
-                globalRange: globalRange
+                globalRange: globalRange,
+                isSelectable: isSelectable && content.isSelectable
             )
             append(runBox)
             if let block, cachesLayouts, content.isCacheable, content.attachments.isEmpty, !RichTextLayoutEngine.shouldCancel {
@@ -691,12 +708,14 @@ public final class RichTextLayoutEngine: @unchecked Sendable {
                         location: textLocation + attachment.range.location,
                         length: 0
                     )
-                appendOverlay(RichAttachmentRunBox(
+                let overlayBox = RichAttachmentRunBox(
                     element: attachment.element,
                     frame: attachmentFrame,
                     contentFrame: contentFrame,
                     globalRange: attachmentGlobalRange
-                ))
+                )
+                overlayBox.isInlineOverlay = true
+                appendOverlay(overlayBox)
             }
             globalTextLocation += layout.attributedText.length + 1
             if spacing > 0 { cursorY += spacing }

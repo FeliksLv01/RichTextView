@@ -105,7 +105,7 @@ final class RichCodeBlockElement: RichElement, @unchecked Sendable {
             footerStyle.alignment = .center
             footerStyle.minimumLineHeight = 28
             footerStyle.maximumLineHeight = 28
-            codeElements.append(RichAnchorElement(
+            let viewAll = RichAnchorElement(
                 id: "\(id)/view-all",
                 attributedText: NSAttributedString(
                     string: localizedString("rich_code_view_full"),
@@ -118,7 +118,9 @@ final class RichCodeBlockElement: RichElement, @unchecked Sendable {
                 action: action ?? RichAction(.codeBlock(nodeID: id)),
                 copyText: "",
                 display: .block
-            ))
+            )
+            viewAll.isTextSelectable = false
+            codeElements.append(viewAll)
         }
         var elements: [RichElement] = []
         if !language.isEmpty {
@@ -208,7 +210,7 @@ final class RichCodeBlockElement: RichElement, @unchecked Sendable {
             accessibilityLabel: "Copy",
             action: action
         )
-        return RichContainerElement(
+        let header = RichContainerElement(
             id: "\(nodeID)/header",
             children: [label, copy],
             contentInsets: insets,
@@ -217,6 +219,8 @@ final class RichCodeBlockElement: RichElement, @unchecked Sendable {
                 cornerRadius: cornerRadius
             )
         )
+        header.isTextSelectable = false
+        return header
     }
 
     private func localizedString(_ key: String) -> String {

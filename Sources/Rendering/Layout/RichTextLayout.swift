@@ -115,9 +115,18 @@ public final class RichTextLayout: Sendable {
     }
 
     func textHit(at point: CGPoint) -> (runBox: RichTextRunBox, localPoint: CGPoint)? {
-        guard let runBox = textRunBoxes.first(where: { $0.frame.insetBy(dx: -12, dy: -8).contains(point) }) else {
-            return nil
-        }
+        let hit = textRunBoxes
+            .filter { $0.isSelectable && $0.globalRange.length > 0 && $0.frame.insetBy(dx: -12, dy: -8).contains(point) }
+            .min {
+                let lhs = $0.frame
+                let rhs = $1.frame
+                let dx0 = max(lhs.minX - point.x, 0, point.x - lhs.maxX)
+                let dy0 = max(lhs.minY - point.y, 0, point.y - lhs.maxY)
+                let dx1 = max(rhs.minX - point.x, 0, point.x - rhs.maxX)
+                let dy1 = max(rhs.minY - point.y, 0, point.y - rhs.maxY)
+                return dx0 * dx0 + dy0 * dy0 < dx1 * dx1 + dy1 * dy1
+            }
+        guard let runBox = hit else { return nil }
         return (runBox, CGPoint(x: point.x - runBox.frame.minX, y: point.y - runBox.frame.minY))
     }
 
@@ -129,7 +138,7 @@ public final class RichTextLayout: Sendable {
         guard let marker else { return nil }
         let ranges = runBoxes.compactMap { runBox -> NSRange? in
             guard runBox.frame.midY >= marker.frame.minY, runBox.frame.midY <= marker.frame.maxY else { return nil }
-            if let text = runBox as? RichTextRunBox { return text.globalRange }
+            if let text = runBox as? RichTextRunBox { return text.isSelectable ? text.globalRange : nil }
             if let image = runBox as? RichImageRunBox { return image.globalRange }
             if let attachment = runBox as? RichAttachmentRunBox { return attachment.globalRange }
             return nil

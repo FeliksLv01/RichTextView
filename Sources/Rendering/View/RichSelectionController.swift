@@ -50,6 +50,8 @@ final class RichSelectionController: NSObject, UIGestureRecognizerDelegate {
     private var boundaries: (start: CGRect, end: CGRect)?
     private var displayLink: CADisplayLink?
     private var dragWindowPoint: CGPoint?
+    private var autoScrollFingerWindowPoint: CGPoint?
+    private var handleDragOffset: CGPoint = .zero
     private var loupeSession: RichTextLoupeSession?
     private lazy var selectionFeedback = UISelectionFeedbackGenerator()
     private let competingGestures = NSHashTable<UIGestureRecognizer>.weakObjects()
@@ -138,15 +140,31 @@ final class RichSelectionController: NSObject, UIGestureRecognizerDelegate {
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-        touch.view === hostView
+        guard let hostView, let touched = touch.view else { return false }
+        guard touched === hostView || touched.isDescendant(of: hostView) else { return false }
+        var current: UIView? = touched
+        while let view = current, view !== hostView {
+            if view is UIControl { return false }
+            if let nested = view as? RichTextView, nested.isTextSelectionEnabled { return false }
+            current = view.superview
+        }
+        return true
     }
 
     @objc private func handleLongPress(_ gesture: UILongPressGestureRecognizer) {
         guard let hostView else { return }
         let point = gesture.location(in: hostView)
         switch gesture.state {
-        case .began: beginLongPress(at: point)
-        case .changed: extendSelection(to: point)
+        case .began:
+            beginLongPress(at: point)
+            if case .longPressing = state, let window = hostView.window {
+                autoScrollFingerWindowPoint = hostView.convert(point, to: window)
+            }
+        case .changed:
+            if let window = hostView.window {
+                autoScrollFingerWindowPoint = hostView.convert(point, to: window)
+            }
+            extendSelection(to: point)
         case .ended, .cancelled, .failed:
             if case .longPressing = state { finishInteraction() }
         default: break
@@ -178,56 +196,96 @@ final class RichSelectionController: NSObject, UIGestureRecognizerDelegate {
             guard selectableHit(at: point) else { return nil }
             return selectableGlobalRange
         case .currentLine:
-            guard let hit = layout?.textHit(at: point),
-                  let localRange = hit.runBox.layout.lineRange(at: hit.localPoint) else {
-                return nil
+            if let hit = layout?.textHit(at: point),
+               let localRange = hit.runBox.layout.lineRange(at: hit.localPoint) {
+                return NSRange(
+                    location: hit.runBox.globalRange.location + localRange.location,
+                    length: localRange.length
+                )
             }
-            return NSRange(
-                location: hit.runBox.globalRange.location + localRange.location,
-                length: localRange.length
-            )
+            return atomicSelectionRange(at: point)
         case .paragraph:
             if let range = layout?.listItemSelectionRange(at: point) {
                 return range
             }
-            guard let hit = layout?.textHit(at: point),
-                  let localRange = hit.runBox.layout.paragraphRange(at: hit.localPoint)
-                      ?? hit.runBox.layout.lineRange(at: hit.localPoint) else {
-                return nil
+            if let hit = layout?.textHit(at: point),
+               let localRange = hit.runBox.layout.paragraphRange(at: hit.localPoint)
+                   ?? hit.runBox.layout.lineRange(at: hit.localPoint) {
+                return NSRange(
+                    location: hit.runBox.globalRange.location + localRange.location,
+                    length: localRange.length
+                )
             }
-            return NSRange(
-                location: hit.runBox.globalRange.location + localRange.location,
-                length: localRange.length
-            )
+            return atomicSelectionRange(at: point)
         case .word:
-            guard let hit = layout?.textHit(at: point),
-                  let localRange = hit.runBox.layout.wordRange(at: hit.localPoint)
-                      ?? hit.runBox.layout.lineRange(at: hit.localPoint) else {
-                return nil
+            if let hit = layout?.textHit(at: point),
+               let localRange = hit.runBox.layout.wordRange(at: hit.localPoint)
+                   ?? hit.runBox.layout.lineRange(at: hit.localPoint) {
+                return NSRange(
+                    location: hit.runBox.globalRange.location + localRange.location,
+                    length: localRange.length
+                )
             }
-            return NSRange(
-                location: hit.runBox.globalRange.location + localRange.location,
-                length: localRange.length
-            )
+            return atomicSelectionRange(at: point)
         }
     }
 
-    @objc private func handlePan(_ gesture: UIPanGestureRecognizer) {
+    private func atomicSelectionRange(at point: CGPoint) -> NSRange? {
+        guard let layout else { return nil }
+        return layout.runBoxes.compactMap { runBox -> (rect: CGRect, range: NSRange)? in
+            if let image = runBox as? RichImageRunBox, image.globalRange.length > 0 {
+                return (image.frame, image.globalRange)
+            }
+            if let attachment = runBox as? RichAttachmentRunBox,
+               !attachment.isInlineOverlay,
+               attachment.globalRange.length > 0 {
+                return (attachment.contentFrame, attachment.globalRange)
+            }
+            return nil
+        }.filter {
+            $0.rect.insetBy(dx: -12, dy: -8).contains(point)
+        }.min {
+            distanceSquared(from: point, to: $0.rect) < distanceSquared(from: point, to: $1.rect)
+        }?.range
+    }
+
+    @objc func handlePan(_ gesture: UIPanGestureRecognizer) {
         guard let handle = gesture.view as? RichSelectionHandleView, let hostView else { return }
         let point = gesture.location(in: hostView)
         if gesture.state == .began {
-            beginHandleDrag(handle.kind, at: point)
+            let caret: CGPoint
+            if let boundaries {
+                caret = handle.kind == .start
+                    ? CGPoint(x: boundaries.start.minX, y: boundaries.start.midY)
+                    : CGPoint(x: boundaries.end.maxX, y: boundaries.end.midY)
+            } else {
+                caret = point
+            }
+            let offset = CGPoint(x: caret.x - point.x, y: caret.y - point.y)
+            beginHandleDrag(handle.kind, at: caret)
+            handleDragOffset = offset
+            if let window = hostView.window {
+                autoScrollFingerWindowPoint = hostView.convert(point, to: window)
+            }
             return
         }
         guard case let .dragging(active, _, _) = state, active == handle.kind else { return }
+        if let window = hostView.window {
+            autoScrollFingerWindowPoint = hostView.convert(point, to: window)
+        }
+        let target = CGPoint(x: point.x + handleDragOffset.x, y: point.y + handleDragOffset.y)
         switch gesture.state {
-        case .changed: extendSelection(to: point)
+        case .changed: extendSelection(to: target)
         case .ended:
-            extendSelection(to: point)
+            extendSelection(to: target)
             finishInteraction()
         case .cancelled, .failed: finishInteraction()
         default: break
         }
+    }
+
+    @objc func handleOverlayTap() {
+        clearSelection()
     }
 
     func beginHandleDrag(_ handle: RichSelectionHandleKind, at point: CGPoint) {
@@ -247,9 +305,13 @@ final class RichSelectionController: NSObject, UIGestureRecognizerDelegate {
             let lower = min(initial.location, position)
             let upper = max(NSMaxRange(initial), position)
             range = normalizedSelectionRange(between: lower, and: upper)
-        case let .dragging(_, anchor, _):
+        case let .dragging(handle, anchor, _):
             guard let fixed = globalPosition(for: anchor) else { return }
-            range = normalizedSelectionRange(between: fixed, and: position)
+            range = normalizedSelectionRange(
+                between: fixed,
+                and: position,
+                preferBackwardWhenCollapsed: handle == .start
+            )
         default: return
         }
         dragWindowPoint = hostView.convert(point, to: window)
@@ -279,6 +341,8 @@ final class RichSelectionController: NSObject, UIGestureRecognizerDelegate {
 
     private func endTracking() {
         dragWindowPoint = nil
+        autoScrollFingerWindowPoint = nil
+        handleDragOffset = .zero
         loupeSession?.invalidate()
         loupeSession = nil
     }
@@ -302,7 +366,11 @@ final class RichSelectionController: NSObject, UIGestureRecognizerDelegate {
             let highlight = RichSelectionHighlightView(frame: hostView.bounds)
             hostView.addSubview(highlight)
             highlightView = highlight
-            let overlay = RichSelectionHandleOverlay(target: self, action: #selector(handlePan(_:)))
+            let overlay = RichSelectionHandleOverlay(
+                target: self,
+                panAction: #selector(handlePan(_:)),
+                tapAction: #selector(handleOverlayTap)
+            )
             overlay.tintColor = hostView.tintColor
             window.addSubview(overlay)
             handleOverlay = overlay
@@ -331,7 +399,8 @@ final class RichSelectionController: NSObject, UIGestureRecognizerDelegate {
     // NOTE: inline attachment 的 run box 以 overlay 形式后置，runBoxes 数组序不等于阅读序。
     private func boundaryRect(at position: Int, takingLast: Bool) -> CGRect? {
         guard position >= 0 else { return nil }
-        let rects = selectionRects(for: NSRange(location: position, length: 1))
+        let unitRange = composedUnitGlobalRange(at: position) ?? NSRange(location: position, length: 1)
+        let rects = selectionRects(for: unitRange)
         return takingLast ? rects.last : rects.first
     }
 
@@ -339,6 +408,7 @@ final class RichSelectionController: NSObject, UIGestureRecognizerDelegate {
         guard let layout else { return [] }
         return layout.runBoxes.flatMap { runBox -> [CGRect] in
             if let textRunBox = runBox as? RichTextRunBox {
+                guard textRunBox.isSelectable else { return [] }
                 let intersection = NSIntersectionRange(globalRange, textRunBox.globalRange)
                 guard intersection.length > 0 else { return [] }
                 let localRange = NSRange(
@@ -354,6 +424,7 @@ final class RichSelectionController: NSObject, UIGestureRecognizerDelegate {
                 return [imageRunBox.frame]
             }
             if let attachmentRunBox = runBox as? RichAttachmentRunBox,
+               !attachmentRunBox.isInlineOverlay,
                NSIntersectionRange(globalRange, attachmentRunBox.globalRange).length > 0 {
                 return [attachmentRunBox.contentFrame]
             }
@@ -365,26 +436,38 @@ final class RichSelectionController: NSObject, UIGestureRecognizerDelegate {
         guard let layout else { return "" }
         return layout.runBoxes.compactMap { runBox -> String? in
             if let textRunBox = runBox as? RichTextRunBox {
+                guard textRunBox.isSelectable else { return nil }
                 let intersection = NSIntersectionRange(globalRange, textRunBox.globalRange)
                 guard intersection.length > 0 else { return nil }
                 let selectedLocalRange = NSRange(
                     location: intersection.location - textRunBox.globalRange.location,
                     length: intersection.length
                 )
-                return textRunBox.segments.compactMap { segment -> String? in
+                var pieces: [(location: Int, text: String)] = textRunBox.segments.compactMap { segment in
                     let selectedSegmentRange = NSIntersectionRange(selectedLocalRange, segment.range)
                     guard selectedSegmentRange.length > 0 else { return nil }
+                    let pieceText: String
                     if selectedSegmentRange == segment.range, let copyText = segment.copyText {
-                        return copyText
+                        pieceText = copyText
+                    } else {
+                        pieceText = (textRunBox.text.string as NSString).substring(with: selectedSegmentRange)
                     }
-                    return (textRunBox.text.string as NSString).substring(with: selectedSegmentRange)
-                }.joined()
+                    return (segment.globalRange.location, pieceText)
+                }
+                for attachment in layout.attachmentRunBoxes where attachment.isInlineOverlay {
+                    guard NSIntersectionRange(intersection, attachment.globalRange).length > 0 else { continue }
+                    if let copyText = attachment.element.copyText {
+                        pieces.append((attachment.globalRange.location, copyText))
+                    }
+                }
+                return pieces.sorted { $0.location < $1.location }.map(\.text).joined()
             }
             if let imageRunBox = runBox as? RichImageRunBox,
                NSIntersectionRange(globalRange, imageRunBox.globalRange).length > 0 {
                 return imageRunBox.element.copyText
             }
             if let attachmentRunBox = runBox as? RichAttachmentRunBox,
+               !attachmentRunBox.isInlineOverlay,
                NSIntersectionRange(globalRange, attachmentRunBox.globalRange).length > 0 {
                 return attachmentRunBox.element.copyText
             }
@@ -404,7 +487,7 @@ final class RichSelectionController: NSObject, UIGestureRecognizerDelegate {
 
     private func selectionFragments(for globalRange: NSRange) -> [RichSelectionFragment] {
         guard let layout else { return [] }
-        var fragments = layout.textRunBoxes.flatMap { runBox in
+        var fragments = layout.textRunBoxes.filter(\.isSelectable).flatMap { runBox in
             runBox.segments.compactMap { segment -> RichSelectionFragment? in
                 let intersection = NSIntersectionRange(globalRange, segment.globalRange)
                 guard intersection.length > 0 else { return nil }
@@ -501,7 +584,7 @@ final class RichSelectionController: NSObject, UIGestureRecognizerDelegate {
 
     private func globalPosition(for semanticPosition: RichSemanticPosition) -> Int? {
         guard let layout else { return nil }
-        for runBox in layout.textRunBoxes {
+        for runBox in layout.textRunBoxes where runBox.isSelectable {
             guard let segment = runBox.segments.first(where: { $0.elementID == semanticPosition.elementID }),
                   semanticPosition.utf16Offset <= segment.range.length else { continue }
             return runBox.globalRange.location + segment.range.location + semanticPosition.utf16Offset
@@ -519,7 +602,7 @@ final class RichSelectionController: NSObject, UIGestureRecognizerDelegate {
 
     private func semanticPosition(at globalOffset: Int, trailing: Bool = false) -> RichSemanticPosition? {
         guard let layout else { return nil }
-        for runBox in layout.textRunBoxes {
+        for runBox in layout.textRunBoxes where runBox.isSelectable {
             guard NSLocationInRange(globalOffset, runBox.globalRange) else { continue }
             let localOffset = globalOffset - runBox.globalRange.location
             if let segment = runBox.segments.first(where: { NSLocationInRange(localOffset, $0.range) }) {
@@ -541,6 +624,15 @@ final class RichSelectionController: NSObject, UIGestureRecognizerDelegate {
                 utf16Offset: trailing ? 1 : 0
             )
         }
+        for runBox in layout.textRunBoxes where runBox.isSelectable && NSLocationInRange(globalOffset, runBox.globalRange) {
+            let localOffset = globalOffset - runBox.globalRange.location
+            if let segment = runBox.segments.first(where: { NSMaxRange($0.range) > localOffset }) {
+                return RichSemanticPosition(elementID: segment.elementID, utf16Offset: 0)
+            }
+            if let segment = runBox.segments.last {
+                return RichSemanticPosition(elementID: segment.elementID, utf16Offset: segment.range.length)
+            }
+        }
         return nil
     }
 
@@ -552,30 +644,122 @@ final class RichSelectionController: NSObject, UIGestureRecognizerDelegate {
         return NSRange(location: lower, length: upper - lower)
     }
 
-    private func normalizedSelectionRange(between first: Int, and second: Int) -> NSRange? {
+    private func normalizedSelectionRange(
+        between first: Int,
+        and second: Int,
+        preferBackwardWhenCollapsed: Bool = false
+    ) -> NSRange? {
+        if first == second {
+            return collapsedSelectionRange(at: first, preferBackward: preferBackwardWhenCollapsed)
+        }
         guard let selectableRanges else { return nil }
         let lower = min(first, second)
         let upper = max(first, second)
-        let proposed = NSRange(location: lower, length: max(1, upper - lower))
+        let proposed = NSRange(location: lower, length: upper - lower)
         let intersections = selectableRanges.compactMap { range -> NSRange? in
             let intersection = NSIntersectionRange(proposed, range)
             return intersection.length > 0 ? intersection : nil
         }
-        guard let normalizedLower = intersections.map(\.location).min(),
-              let normalizedUpper = intersections.map(NSMaxRange).max(),
-              normalizedUpper > normalizedLower else { return nil }
-        return NSRange(location: normalizedLower, length: normalizedUpper - normalizedLower)
+        guard let rawLower = intersections.map(\.location).min(),
+              let rawUpper = intersections.map(NSMaxRange).max(),
+              rawUpper > rawLower else {
+            return collapsedSelectionRange(at: lower, preferBackward: preferBackwardWhenCollapsed)
+        }
+        let snappedLower = snapComposedBoundary(at: rawLower, upperEdge: false)
+        let snappedUpper = snapComposedBoundary(at: rawUpper, upperEdge: true)
+        guard snappedUpper > snappedLower else {
+            return collapsedSelectionRange(at: rawLower, preferBackward: preferBackwardWhenCollapsed)
+        }
+        return NSRange(location: snappedLower, length: snappedUpper - snappedLower)
+    }
+
+    private func collapsedSelectionRange(at offset: Int, preferBackward: Bool) -> NSRange? {
+        let candidates = preferBackward ? [offset - 1, offset] : [offset, offset - 1]
+        for candidate in candidates where candidate >= 0 {
+            if let range = composedUnitGlobalRange(at: candidate) {
+                return range
+            }
+        }
+        guard let selectableRanges, !selectableRanges.isEmpty else { return nil }
+        let before = selectableRanges.filter { NSMaxRange($0) <= offset }.max { NSMaxRange($0) < NSMaxRange($1) }
+        let after = selectableRanges.filter { $0.location >= offset }.min { $0.location < $1.location }
+        if preferBackward {
+            if let before, let range = composedUnitGlobalRange(at: NSMaxRange(before) - 1) { return range }
+            if let after, let range = composedUnitGlobalRange(at: after.location) { return range }
+        } else {
+            if let after, let range = composedUnitGlobalRange(at: after.location) { return range }
+            if let before, let range = composedUnitGlobalRange(at: NSMaxRange(before) - 1) { return range }
+        }
+        return nil
+    }
+
+    private func composedUnitGlobalRange(at candidate: Int) -> NSRange? {
+        guard candidate >= 0, let layout else { return nil }
+        for runBox in layout.textRunBoxes where runBox.isSelectable && NSLocationInRange(candidate, runBox.globalRange) {
+            let local = candidate - runBox.globalRange.location
+            let seq = (runBox.text.string as NSString).rangeOfComposedCharacterSequence(at: local)
+            let globalSeq = NSRange(location: runBox.globalRange.location + seq.location, length: seq.length)
+            if runBox.segments.contains(where: { NSIntersectionRange(seq, $0.range).length > 0 }) {
+                return globalSeq
+            }
+            if layout.attachmentRunBoxes.contains(where: {
+                $0.globalRange.length > 0 && NSIntersectionRange(globalSeq, $0.globalRange).length > 0
+            }) {
+                return globalSeq
+            }
+        }
+        if let image = layout.imageRunBoxes.first(where: {
+            $0.globalRange.length > 0 && NSLocationInRange(candidate, $0.globalRange)
+        }) {
+            return image.globalRange
+        }
+        if let attachment = layout.attachmentRunBoxes.first(where: {
+            !$0.isInlineOverlay && $0.globalRange.length > 0 && NSLocationInRange(candidate, $0.globalRange)
+        }) {
+            return attachment.globalRange
+        }
+        return nil
+    }
+
+    private func snapComposedBoundary(at offset: Int, upperEdge: Bool) -> Int {
+        guard let layout else { return offset }
+        for runBox in layout.textRunBoxes where runBox.isSelectable {
+            if !upperEdge, NSLocationInRange(offset, runBox.globalRange) {
+                let local = offset - runBox.globalRange.location
+                let seq = (runBox.text.string as NSString).rangeOfComposedCharacterSequence(at: local)
+                let seqStart = runBox.globalRange.location + seq.location
+                return offset > seqStart ? seqStart : offset
+            }
+            if upperEdge, offset > runBox.globalRange.location, offset < NSMaxRange(runBox.globalRange) {
+                let local = (offset - 1) - runBox.globalRange.location
+                let seq = (runBox.text.string as NSString).rangeOfComposedCharacterSequence(at: local)
+                let seqEnd = runBox.globalRange.location + NSMaxRange(seq)
+                return offset < seqEnd ? seqEnd : offset
+            }
+        }
+        return offset
     }
 
     private func closestGlobalPosition(at point: CGPoint) -> Int? {
-        guard let runBoxes = layout?.runBoxes.filter({ selectableRange(for: $0)?.length == 1 || $0 is RichTextRunBox }),
-              !runBoxes.isEmpty else { return nil }
-        let runBox = runBoxes.min {
-            distanceSquared(from: point, to: $0.frame) < distanceSquared(from: point, to: $1.frame)
+        guard let layout else { return nil }
+        let runBoxes = layout.runBoxes.filter { runBox in
+            guard selectableRange(for: runBox) != nil else { return false }
+            if let attachment = runBox as? RichAttachmentRunBox, attachment.isInlineOverlay { return false }
+            return true
         }
-        guard let runBox else { return nil }
+        guard let runBox = runBoxes.min(by: { lhs, rhs in
+            let lRect = (lhs as? RichAttachmentRunBox)?.contentFrame ?? lhs.frame
+            let rRect = (rhs as? RichAttachmentRunBox)?.contentFrame ?? rhs.frame
+            let dy0 = max(lRect.minY - point.y, 0, point.y - lRect.maxY)
+            let dy1 = max(rRect.minY - point.y, 0, point.y - rRect.maxY)
+            if abs(dy0 - dy1) > 0.5 { return dy0 < dy1 }
+            let dx0 = max(lRect.minX - point.x, 0, point.x - lRect.maxX)
+            let dx1 = max(rRect.minX - point.x, 0, point.x - rRect.maxX)
+            return dx0 < dx1
+        }) else { return nil }
         if let range = selectableRange(for: runBox), !(runBox is RichTextRunBox) {
-            return point.y < runBox.frame.midY ? range.location : NSMaxRange(range)
+            let rect = (runBox as? RichAttachmentRunBox)?.contentFrame ?? runBox.frame
+            return point.y < rect.midY ? range.location : NSMaxRange(range)
         }
         guard let textRunBox = runBox as? RichTextRunBox else { return nil }
         let localPoint = CGPoint(
@@ -597,7 +781,7 @@ final class RichSelectionController: NSObject, UIGestureRecognizerDelegate {
     }
 
     private func selectableRange(for runBox: RichRunBox) -> NSRange? {
-        if let textRunBox = runBox as? RichTextRunBox, textRunBox.globalRange.length > 0 {
+        if let textRunBox = runBox as? RichTextRunBox, textRunBox.isSelectable, textRunBox.globalRange.length > 0 {
             return textRunBox.globalRange
         }
         if let imageRunBox = runBox as? RichImageRunBox, imageRunBox.globalRange.length > 0 {
@@ -624,8 +808,8 @@ final class RichSelectionController: NSObject, UIGestureRecognizerDelegate {
             return
         }
         let scrollView = enclosingScrollView()
-        if let scrollView, let dragWindowPoint {
-            let offset = autoScrollOffset(in: scrollView, windowPoint: dragWindowPoint)
+        if let scrollView, let fingerPoint = autoScrollFingerWindowPoint ?? dragWindowPoint, let dragWindowPoint {
+            let offset = autoScrollOffset(in: scrollView, windowPoint: fingerPoint)
             if offset != scrollView.contentOffset.y {
                 scrollView.contentOffset.y = offset
                 extendSelection(to: hostView.convert(dragWindowPoint, from: window))

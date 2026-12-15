@@ -47,6 +47,7 @@ final class RichVerticalGradientElement: RichElement, @unchecked Sendable {
 public class RichElement: @unchecked Sendable {
     public let id: String
     public let display: RichElementDisplay
+    var isTextSelectable = true
 
     public var children: [RichElement] { [] }
 
