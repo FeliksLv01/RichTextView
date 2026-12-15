@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import MarkdownSyntax
 import RichTextView
 
 public extension RichTextView {
@@ -11,9 +12,14 @@ public extension RichTextView {
         imageSize: CGSize = RichMarkdownParser.defaultImageSize,
         configuration: RichContentRenderingConfiguration = .standard,
         resolver: (any RichContentPresentationResolving)? = nil,
-        registry: RichContentElementBuilderRegistry? = nil
+        registry: RichContentElementBuilderRegistry? = nil,
+        markdownOptions: MarkdownOptions = .standard
     ) -> RichMarkdownParseResult {
-        let result = RichMarkdownParser(imageSize: imageSize).parse(markdown, documentID: documentID)
+        let result = RichMarkdownParser(imageSize: imageSize).parse(
+            markdown,
+            documentID: documentID,
+            options: markdownOptions
+        )
         setContent(result.document, configuration: configuration, resolver: resolver, registry: registry)
         return result
     }
@@ -38,7 +44,8 @@ public extension RichTextView {
         configuration: RichContentRenderingConfiguration = .standard,
         resolver: (any RichContentPresentationResolving)? = nil,
         registry: RichContentElementBuilderRegistry? = nil,
-        onUpdate: ((RichMarkdownStreamUpdate) -> Void)? = nil
+        onUpdate: ((RichMarkdownStreamUpdate) -> Void)? = nil,
+        markdownOptions: MarkdownOptions = .standard
     ) -> RichMarkdownStreamSession {
         RichMarkdownStreamSession(
             view: self,
@@ -48,7 +55,8 @@ public extension RichTextView {
                 renderingConfiguration: configuration,
                 resolver: resolver,
                 registry: registry,
-                pacing: paced ? .typewriter() : .immediate
+                pacing: paced ? .typewriter() : .immediate,
+                markdownOptions: markdownOptions
             ),
             onUpdate: onUpdate
         )

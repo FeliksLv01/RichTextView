@@ -33,9 +33,10 @@ public struct RichMarkdownParser {
         _ source: String,
         documentID: String = "markdown",
         previousDocument: RichContentDocument? = nil,
-        streaming: Bool = false
+        streaming: Bool = false,
+        options: MarkdownOptions = .standard
     ) -> RichMarkdownParseResult {
-        parse(MarkdownDocument(parsing: source), documentID: documentID,
+        parse(MarkdownDocument(parsing: source, options: options), documentID: documentID,
               previousDocument: previousDocument, streaming: streaming)
     }
 

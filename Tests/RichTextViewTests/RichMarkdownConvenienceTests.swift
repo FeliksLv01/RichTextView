@@ -1,4 +1,5 @@
 import XCTest
+import MarkdownSyntax
 import RichTextView
 import RichTextViewMarkdown
 
@@ -199,5 +200,34 @@ final class RichMarkdownConvenienceTests: XCTestCase {
         view.layoutIfNeeded()
         XCTAssertEqual(view.currentLayout?.constrainedSize.width, 200)
         XCTAssertEqual(view.currentLayout?.attachmentRunBoxes.first?.element.metrics.size.width, 200)
+    }
+
+    func testCJKFriendlyEmphasisOptionInParserAndStream() async {
+        let source = "我按默认的**开发测试包（buildType=106）**尝试了"
+        let defaultView = RichTextView(frame: CGRect(x: 0, y: 0, width: 320, height: 100))
+        defaultView.laysOutAsynchronously = false
+        let defaultResult = defaultView.setMarkdown(source)
+        XCTAssertEqual(defaultResult.plainText, source)
+
+        let cjkOptions: MarkdownOptions = [.standard, .cjkFriendlyEmphasis]
+        let cjkView = RichTextView(frame: CGRect(x: 0, y: 0, width: 320, height: 100))
+        cjkView.laysOutAsynchronously = false
+        let cjkResult = cjkView.setMarkdown(source, markdownOptions: cjkOptions)
+        XCTAssertEqual(cjkResult.plainText, "我按默认的开发测试包（buildType=106）尝试了")
+
+        var stream = RichMarkdownStream(markdownOptions: cjkOptions)
+        let update = stream.append(source, isFinal: true)
+        XCTAssertEqual(update.document.plainText, "我按默认的开发测试包（buildType=106）尝试了")
+
+        let finished = expectation(description: "cjk stream finishes")
+        let session = cjkView.makeMarkdownStream(
+            options: RichMarkdownStreamOptions(markdownOptions: cjkOptions)
+        ) { frame in
+            if frame.isComplete { finished.fulfill() }
+        }
+        session.append("我按默认的**开发测试包")
+        session.finish("（buildType=106）**尝试了")
+        await fulfillment(of: [finished], timeout: 3.0)
+        XCTAssertEqual(renderedText(in: cjkView), "我按默认的开发测试包（buildType=106）尝试了")
     }
 }

@@ -12,7 +12,7 @@ public struct RichMarkdownStream {
 
     private let parser: RichMarkdownParser
     private let documentID: String
-    private var stream = MarkdownStream()
+    private var stream: MarkdownStream
     private var children: [RichContentNode] = []
     // A converter may emit zero or more nodes for a single block.
     private var offsets = [0]
@@ -29,20 +29,24 @@ public struct RichMarkdownStream {
     public init(
         documentID: String = "markdown-stream",
         imageSize: CGSize = RichMarkdownParser.defaultImageSize,
-        previews: RichMarkdownPreviews = .all
+        previews: RichMarkdownPreviews = .all,
+        markdownOptions: MarkdownOptions = .standard
     ) {
         self.previews = previews
         self.documentID = documentID
+        self.stream = MarkdownStream(options: markdownOptions)
         parser = RichMarkdownParser(imageSize: imageSize)
     }
 
     public init(
         documentID: String = "markdown-stream",
         imageSize: CGSize = RichMarkdownParser.defaultImageSize,
-        previewsImages: Bool
+        previewsImages: Bool,
+        markdownOptions: MarkdownOptions = .standard
     ) {
         self.init(documentID: documentID, imageSize: imageSize,
-                  previews: previewsImages ? .all : .all.subtracting(.images))
+                  previews: previewsImages ? .all : .all.subtracting(.images),
+                  markdownOptions: markdownOptions)
     }
 
     /// Append only new input. The last update always uses the original source.

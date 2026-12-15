@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import MarkdownSyntax
 import RichTextView
 import UIKit
 
@@ -15,6 +16,7 @@ public struct RichMarkdownStreamOptions {
     public var documentID: String
     public var imageSize: CGSize
     public var previews: RichMarkdownPreviews
+    public var markdownOptions: MarkdownOptions
     public var renderingConfiguration: RichContentRenderingConfiguration
     public var resolver: (any RichContentPresentationResolving)?
     public var registry: RichContentElementBuilderRegistry?
@@ -30,11 +32,13 @@ public struct RichMarkdownStreamOptions {
         resolver: (any RichContentPresentationResolving)? = nil,
         registry: RichContentElementBuilderRegistry? = nil,
         pacing: Pacing = .immediate,
-        animatesStreamingChanges: Bool = true
+        animatesStreamingChanges: Bool = true,
+        markdownOptions: MarkdownOptions = .standard
     ) {
         self.documentID = documentID
         self.imageSize = imageSize
         self.previews = previews
+        self.markdownOptions = markdownOptions
         self.renderingConfiguration = renderingConfiguration
         self.resolver = resolver
         self.registry = registry
@@ -201,7 +205,12 @@ private actor Pipeline {
     private var lastTraits: UITraitCollection?
 
     init(options: RichMarkdownStreamOptions) {
-        stream = RichMarkdownStream(documentID: options.documentID, imageSize: options.imageSize, previews: options.previews)
+        stream = RichMarkdownStream(
+            documentID: options.documentID,
+            imageSize: options.imageSize,
+            previews: options.previews,
+            markdownOptions: options.markdownOptions
+        )
         renderer = RichContentRenderer(registry: options.registry)
         configuration = options.renderingConfiguration
         resolver = options.resolver
