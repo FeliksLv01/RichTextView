@@ -10,10 +10,11 @@ Markdown is one built-in input adapter, not the renderer's data model.
 
 The core `RichTextView` product has no third-party dependencies.
 `RichTextViewMarkdown`, `RichTextViewHighlighting` and `RichTextViewMath` depend on
-the core and add MarkdownSyntax, TreeSitterHighlighting and iosMath respectively.
-[TreeSitterHighlighting](https://github.com/FeliksLv01/TreeSitterHighlighting) owns
-the grammar binaries, queries, theme colors and parsing caches. The adapter
-converts the result to a code block presentation and supplies layout geometry.
+the core and add MarkdownSyntax, HighlighterSwift and iosMath respectively.
+The highlighting plugin serializes access to HighlighterSwift’s JavaScriptCore
+context and uses the CSS themes bundled with the package. The presentation
+cache keys include the source bytes, language and theme. A changed code block
+is highlighted in full. The renderer supplies block padding and corner radius.
 See the
 [installation and migration guide](../README.md#installation) for registration.
 
@@ -31,7 +32,7 @@ Sources
 │   ├── Layout      CoreText layout and run boxes
 │   ├── Render      Retained render tree and drawing layer
 │   └── View        UIKit host, interaction, and selection
-├── Highlighting    Code block plugin and theme aliases
+├── Highlighting    Code block plugin and bundled theme names
 ├── Math            iosMath implementation of RichFormulaLayout
 └── Markdown
     ├── Adapter     Parser and converter registry
@@ -175,7 +176,7 @@ tail. Send an empty final chunk if the last data chunk has already arrived.
 | `.blockMarkers` | Hold pending list and heading markers and avoid copying partial closing fences into code. |
 | `.html` | Hold an unfinished inline tag. Completed HTML uses the existing converter. |
 
-Fenced code keeps its detected language and native highlighting. Unclosed
+Fenced code keeps its detected language and configured highlighting. Unclosed
 fences inside lists and quotes also follow their own syntax state. Previews
 are best effort for ambiguous syntax. Pass `previews: []` for literal prefix
 parsing or choose a subset such as `previews: [.links, .images]`.

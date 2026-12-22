@@ -1,8 +1,11 @@
 # Third-party notices
 
-[TreeSitterHighlighting notices](https://github.com/FeliksLv01/TreeSitterHighlighting/blob/0.1.1/THIRD_PARTY_NOTICES.md)
-cover the Tree-sitter runtime, Swift binding, language grammars, queries and
-highlight.js palette used by RichTextViewHighlighting.
+## HighlighterSwift
+
+RichTextViewHighlighting uses [HighlighterSwift 3.1.0](https://github.com/smittytone/HighlighterSwift/tree/3.1.0)
+and its bundled highlight.js script and CSS themes. See the
+[MIT and BSD 3-Clause notices](https://github.com/smittytone/HighlighterSwift/blob/3.1.0/LICENCE.md)
+and the attribution in each bundled theme.
 
 ## iosMath
 

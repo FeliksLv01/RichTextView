@@ -1,5 +1,4 @@
 import RichTextView
-import RichTextViewHighlighting
 import RichTextViewMarkdown
 import UIKit
 
@@ -34,7 +33,7 @@ enum ExampleCase: String, CaseIterable {
 
     var summary: String {
         switch self {
-        case .codeHighlighting: "Ten languages with the highlight.js palette"
+        case .codeHighlighting: "Ten languages with the GitHub theme"
         case .longDocument: "48 field notes with wide measurement tables and selectable Swift code"
         case .math: "Inline math, fractions, cases, matrices, and boxed answers"
         case .string: "Multiline text, truncation, and tappable ranges"
@@ -50,7 +49,7 @@ enum ExampleCase: String, CaseIterable {
     var note: String {
         switch self {
         case .codeHighlighting:
-            "Compare ten Tree-sitter grammars. Switch between Light and Dark Mode to see the highlight.js palette adapt."
+            "Compare ten code samples rendered with the GitHub theme bundled with HighlighterSwift."
         case .longDocument:
             "Scroll between field notes and watch the memory reading. Swipe a table sideways, copy a Swift sample, or drag a selection across paragraphs."
         case .math:
@@ -113,7 +112,7 @@ enum ExampleCase: String, CaseIterable {
             )
         case .codeHighlighting:
             let parsed = RichMarkdownParser().parse(Self.codeSamples, documentID: "highlighting")
-            apply(document: parsed.document, to: richTextView, constrainedWidth: constrainedWidth, resolver: CodeSampleResolver())
+            apply(document: parsed.document, to: richTextView, constrainedWidth: constrainedWidth, resolver: resolver)
         case .markdownSelection:
             let parsed = RichMarkdownParser(imageSize: CGSize(width: 64, height: 28)).parse(
                 Self.markdown,
@@ -452,7 +451,7 @@ enum ExampleCase: String, CaseIterable {
     | :-- | :-- | --: |
     | Node tree | Stable semantic content | Reconciled by node ID |
     | Table | Nested rich cell content | Rows update without replacing the outer attachment |
-    | Code block | Tree-sitter highlighting | Incremental syntax tree reuse |
+    | Code block | HighlighterSwift | Reuse cached code blocks |
 
     ```swift
     let view = RichTextView()
@@ -564,17 +563,4 @@ final class ExampleContentResolver: RichContentPresentationResolving {
         )
     }
 
-}
-
-private final class CodeSampleResolver: RichContentPresentationResolving {
-    let inputs = RichCodeHighlightThemePreset.highlightJS
-
-    func codeBlockPresentation(
-        for node: RichContentNode,
-        content: RichCodeBlockContent,
-        code: String,
-        context: RichContentRenderContext
-    ) -> RichCodeBlockPresentation? {
-        RichCodeBlockHighlighting.presentation(for: code, language: content.language, nodeID: node.id, theme: .highlightJS)
-    }
 }

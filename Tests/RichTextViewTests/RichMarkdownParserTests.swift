@@ -804,22 +804,65 @@ final class RichMarkdownParserTests: XCTestCase {
         ))
     }
 
-    func testHighlightingAdapterForwardsLanguageAndCustomGeometry() throws {
-        let theme = RichCodeHighlightTheme(syntaxTheme: .highlightJS, codeBlockInsets: .zero, codeBlockCornerRadius: 3)
-        let code = "def greet():\n    return 42"
-        let block = try XCTUnwrap(RichCodeBlockHighlighting.presentation(
-            for: code, language: "py", nodeID: "sample", theme: theme
-        ))
-        XCTAssertEqual(block.attributedCode.string, code)
-        XCTAssertEqual(block.contentInsets?.top, 0)
-        XCTAssertEqual(block.cornerRadius, 3)
-        XCTAssertEqual(block.backgroundColor, theme.backgroundColor)
-        XCTAssertNil(RichCodeBlockHighlighting.presentation(
-            for: code, language: "unknown", nodeID: "sample", theme: theme
-        ))
+    func testHighlightingUsesBundledCSSAndPreservesSource() throws {
+        let code = "def greet():\n    return \"你好👋 <&>\""
+        func render(_ theme: RichCodeHighlightTheme) -> RichCodeBlockPresentation? {
+            RichCodeBlockHighlighting.presentation(for: code, language: " PY ", nodeID: "sample", theme: theme)
+        }
+        let light = try XCTUnwrap(render(.github))
+        let dark = try XCTUnwrap(render(.init(name: "github-dark")))
+        XCTAssertEqual(light.attributedCode.string, code)
+        XCTAssertEqual(dark.attributedCode.string, code)
+        XCTAssertNotNil(light.backgroundColor)
+        XCTAssertNotEqual(light.backgroundColor, dark.backgroundColor)
+        XCTAssertNotEqual(light.attributedCode.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? UIColor,
+                          dark.attributedCode.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? UIColor)
+        XCTAssertNil(render(.init(name: "missing-theme")))
+        for preset in RichCodeHighlightThemePreset.allCases {
+            XCTAssertNotNil(render(.preset(preset)))
+        }
     }
 
-    func testBuiltInCodeBlockHighlightingReusesLanguageAcrossStreamingNodeStates() throws {
+    func testHighlightingCacheSeparatesLanguagesEvictsOldBlocksAndClearsOnMemoryWarning() throws {
+        RichCodeBlockHighlighting.useBuiltIn(maximumCachedCodeBlocks: 1)
+        defer { RichCodeBlockHighlighting.unregister() }
+        func render(_ language: String) throws -> NSAttributedString {
+            try XCTUnwrap(RichCodeBlockHighlighting.presentation(
+                for: "let value = 42", language: language, nodeID: "block"
+            )).attributedCode
+        }
+
+        let first = try render("swift")
+        XCTAssertTrue(first === (try render(" SwiftLang ")))
+        XCTAssertFalse(first === (try render("python")))
+        let rebuilt = try render("swift")
+        XCTAssertFalse(rebuilt === first)
+        XCTAssertEqual(first, rebuilt)
+        NotificationCenter.default.post(name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
+        XCTAssertFalse(rebuilt === (try render("swift")))
+        XCTAssertNil(RichCodeBlockHighlighting.presentation(for: "x", language: " ", nodeID: "empty"))
+    }
+
+    func testConcurrentBundledThemesRemainIsolated() throws {
+        let names = ["github", "github-dark"]
+        func render(_ index: Int) -> RichCodeBlockPresentation? {
+            RichCodeBlockHighlighting.presentation(
+                for: "let value = \(index)", language: "swift", nodeID: "concurrent",
+                theme: .init(name: names[index % 2])
+            )
+        }
+        let light = try XCTUnwrap(render(0)?.backgroundColor)
+        let dark = try XCTUnwrap(render(1)?.backgroundColor)
+        XCTAssertNotEqual(light, dark)
+        DispatchQueue.concurrentPerform(iterations: 12) { iteration in
+            let index = iteration + 2
+            let block = render(index)
+            XCTAssertEqual(block?.backgroundColor, index.isMultiple(of: 2) ? light : dark)
+            XCTAssertEqual(block?.attributedCode.string, "let value = \(index)")
+        }
+    }
+
+    func testBuiltInCodeBlockHighlightingPreservesStreamingPrefixes() throws {
         RichCodeBlockHighlighting.useBuiltIn(theme: .github, maximumCachedCodeBlocks: 8)
         defer { RichCodeBlockHighlighting.unregister() }
 
