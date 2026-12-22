@@ -18,32 +18,6 @@ final class RichMarkdownParserTests: XCTestCase {
         super.tearDown()
     }
 
-    func testHighlightCacheEvictionThemesAndIncrementalStateRelease() throws {
-        let highlighter = RichSyntaxHighlighter(maximumCachedCodeBlocks: 2)
-        let theme = RichCodeHighlightTheme.monokai
-        func highlight(_ code: String, _ id: String = "node", _ style: RichCodeHighlightTheme? = nil) throws -> NSAttributedString {
-            try XCTUnwrap(highlighter.highlight(code: code, language: "swift", nodeID: id, theme: style ?? theme))
-        }
-        let code = "let café = 1"
-        let first = try highlight(code)
-        XCTAssertTrue(try highlight(code, "other") === first)
-        let otherTheme = try highlight(code, "other", .dracula)
-        XCTAssertNotEqual(first.attributes(at: 0, effectiveRange: nil) as NSDictionary,
-                          otherTheme.attributes(at: 0, effectiveRange: nil) as NSDictionary)
-        XCTAssertTrue(try highlight(code) === first)
-        _ = try highlight(code + "0")
-        XCTAssertTrue(try highlight(code) === first)
-        XCTAssertFalse(try highlight(code, "other", .dracula) === otherTheme)
-        highlighter.releaseIncrementalState(for: "node")
-        let next = try highlight(code + "0\nprint(café)")
-        XCTAssertEqual(next.string, code + "0\nprint(café)")
-        NotificationCenter.default.post(name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
-        highlighter.releaseIncrementalState(for: "node")
-        let rebuilt = try highlight(next.string)
-        XCTAssertFalse(rebuilt === next)
-        XCTAssertEqual(rebuilt, next)
-    }
-
     func testInlineAndFittedLatexSkipCache() throws {
         let engine = RichTextLayoutEngine()
         for isBlock in [false, true] {
@@ -827,6 +801,21 @@ final class RichMarkdownParserTests: XCTestCase {
             for: "value",
             language: "unsupported-language",
             nodeID: "plain-code"
+        ))
+    }
+
+    func testHighlightingAdapterForwardsLanguageAndCustomGeometry() throws {
+        let theme = RichCodeHighlightTheme(syntaxTheme: .highlightJS, codeBlockInsets: .zero, codeBlockCornerRadius: 3)
+        let code = "def greet():\n    return 42"
+        let block = try XCTUnwrap(RichCodeBlockHighlighting.presentation(
+            for: code, language: "py", nodeID: "sample", theme: theme
+        ))
+        XCTAssertEqual(block.attributedCode.string, code)
+        XCTAssertEqual(block.contentInsets?.top, 0)
+        XCTAssertEqual(block.cornerRadius, 3)
+        XCTAssertEqual(block.backgroundColor, theme.backgroundColor)
+        XCTAssertNil(RichCodeBlockHighlighting.presentation(
+            for: code, language: "unknown", nodeID: "sample", theme: theme
         ))
     }
 

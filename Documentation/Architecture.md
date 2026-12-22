@@ -10,7 +10,10 @@ Markdown is one built-in input adapter, not the renderer's data model.
 
 The core `RichTextView` product has no third-party dependencies.
 `RichTextViewMarkdown`, `RichTextViewHighlighting` and `RichTextViewMath` depend on
-the core and add MarkdownSyntax, Tree-sitter and iosMath respectively.
+the core and add MarkdownSyntax, TreeSitterHighlighting and iosMath respectively.
+[TreeSitterHighlighting](https://github.com/FeliksLv01/TreeSitterHighlighting) owns
+the grammar binaries, queries, theme colors and parsing caches. The adapter
+converts the result to a code block presentation and supplies layout geometry.
 See the
 [installation and migration guide](../README.md#installation) for registration.
 
@@ -28,7 +31,7 @@ Sources
 │   ├── Layout      CoreText layout and run boxes
 │   ├── Render      Retained render tree and drawing layer
 │   └── View        UIKit host, interaction, and selection
-├── Highlighting    Tree-sitter plugin and themes
+├── Highlighting    Code block plugin and theme aliases
 ├── Math            iosMath implementation of RichFormulaLayout
 └── Markdown
     ├── Adapter     Parser and converter registry

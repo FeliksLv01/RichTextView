@@ -15,7 +15,7 @@ A UIKit rich-text renderer built on CoreText for Markdown, AI streaming response
 Add `RichTextView` via Swift Package Manager (iOS 15+, Swift 6.2+ toolchain):
 
 ```swift
-.package(url: "https://github.com/FeliksLv01/RichTextView.git", .upToNextMinor(from: "0.3.0"))
+.package(url: "https://github.com/FeliksLv01/RichTextView.git", .upToNextMinor(from: "0.4.0"))
 ```
 
 Link only the products you need:
@@ -24,7 +24,7 @@ Link only the products you need:
 | --- | --- |
 | `RichTextView` | Core UIKit view, CoreText layout engine, tables, selection, and custom nodes |
 | `RichTextViewMarkdown` | Markdown parsing, `setMarkdown(_:)`, and streaming sessions (via [MarkdownSyntax](https://github.com/FeliksLv01/MarkdownSyntax)) |
-| `RichTextViewHighlighting` | Optional Tree-sitter Swift syntax highlighting |
+| `RichTextViewHighlighting` | Adapts [TreeSitterHighlighting](https://github.com/FeliksLv01/TreeSitterHighlighting) to the code block renderer |
 | `RichTextViewMath` | Optional iosMath LaTeX typesetting |
 
 If you link `RichTextViewHighlighting` or `RichTextViewMath`, register them once at app launch (otherwise code blocks render as plain text and formulas show their LaTeX source):
@@ -35,11 +35,16 @@ import RichTextViewHighlighting
 import RichTextViewMath
 
 // In application(_:didFinishLaunchingWithOptions:)
-RichCodeBlockHighlighting.useBuiltIn(theme: .github) // .github, .xcode, .monokai, .dracula
+RichCodeBlockHighlighting.useBuiltIn(theme: .github) // .github, .highlightJS, .xcode, .monokai, .dracula
 RichLatexElementBuilder.useBuiltIn()
 ```
 
 ---
+
+The **Syntax highlighting** example shows Swift, Kotlin, Java, Python, JavaScript,
+TypeScript, JSON, Bash, Go and SQL with the adaptive `.highlightJS` theme.
+Unknown languages render as plain text. See the [standalone guide](https://github.com/FeliksLv01/TreeSitterHighlighting)
+for the highlighter API and streaming behavior.
 
 ## Quick Start
 
@@ -173,7 +178,7 @@ Sources
 ├── Core          Unified node-tree model, reveal projector, and typewriter clock
 ├── Rendering     Node builders, CoreText layout engine, views, and selection
 ├── Markdown      Optional MarkdownSyntax adapter, streaming previews, and session API
-├── Highlighting  Optional Tree-sitter syntax highlighting
+├── Highlighting  TreeSitterHighlighting adapter
 └── Math          Optional iosMath typesetting
 ```
 

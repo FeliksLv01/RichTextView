@@ -1,4 +1,5 @@
 import RichTextView
+import RichTextViewHighlighting
 import RichTextViewMarkdown
 import UIKit
 
@@ -12,11 +13,13 @@ enum ExampleCase: String, CaseIterable {
     case markdownStreaming
     case longDocument
     case liveMarkdown
+    case codeHighlighting
 
     var isTypewriter: Bool { self == .markdownStreaming || self == .liveMarkdown }
 
     var title: String {
         switch self {
+        case .codeHighlighting: "Syntax highlighting"
         case .longDocument: "Long Document (20+ Screens)"
         case .math: "LaTeX formulas"
         case .string: "String and actions"
@@ -31,6 +34,7 @@ enum ExampleCase: String, CaseIterable {
 
     var summary: String {
         switch self {
+        case .codeHighlighting: "Ten languages with the highlight.js palette"
         case .longDocument: "48 field notes with wide measurement tables and selectable Swift code"
         case .math: "Inline math, fractions, cases, matrices, and boxed answers"
         case .string: "Multiline text, truncation, and tappable ranges"
@@ -45,6 +49,8 @@ enum ExampleCase: String, CaseIterable {
 
     var note: String {
         switch self {
+        case .codeHighlighting:
+            "Compare ten Tree-sitter grammars. Switch between Light and Dark Mode to see the highlight.js palette adapt."
         case .longDocument:
             "Scroll between field notes and watch the memory reading. Swipe a table sideways, copy a Swift sample, or drag a selection across paragraphs."
         case .math:
@@ -105,6 +111,9 @@ enum ExampleCase: String, CaseIterable {
                 constrainedWidth: constrainedWidth,
                 resolver: resolver
             )
+        case .codeHighlighting:
+            let parsed = RichMarkdownParser().parse(Self.codeSamples, documentID: "highlighting")
+            apply(document: parsed.document, to: richTextView, constrainedWidth: constrainedWidth, resolver: CodeSampleResolver())
         case .markdownSelection:
             let parsed = RichMarkdownParser(imageSize: CGSize(width: 64, height: 28)).parse(
                 Self.markdown,
@@ -452,6 +461,54 @@ enum ExampleCase: String, CaseIterable {
     ```
     """
 
+    private static let codeSamples = """
+    ```swift
+    // A greeting
+    let name = "World"
+    print(name)
+    ```
+
+    ```python
+    def double(n):
+        return n * 2
+    ```
+
+    ```JSON
+    {"ready": true, "count": 42}
+    ```
+
+    ```TypeScript
+    interface User { name: string }
+    ```
+
+    ```JavaScript
+    const now = new Date()
+    console.log(now)
+    ```
+
+    ```kotlin
+    fun hello() = "Hello"
+    ```
+
+    ```java
+    public class Score { int x = 42; }
+    ```
+
+    ```go
+    package main
+    func main() { println(42) }
+    ```
+
+    ```bash
+    echo "$HOME"
+    ```
+
+    ```SQL
+    SELECT name FROM users
+    WHERE id = 42;
+    ```
+    """
+
     private static let tableMarkdown = """
     # Rich table
 
@@ -507,4 +564,17 @@ final class ExampleContentResolver: RichContentPresentationResolving {
         )
     }
 
+}
+
+private final class CodeSampleResolver: RichContentPresentationResolving {
+    let inputs = RichCodeHighlightThemePreset.highlightJS
+
+    func codeBlockPresentation(
+        for node: RichContentNode,
+        content: RichCodeBlockContent,
+        code: String,
+        context: RichContentRenderContext
+    ) -> RichCodeBlockPresentation? {
+        RichCodeBlockHighlighting.presentation(for: code, language: content.language, nodeID: node.id, theme: .highlightJS)
+    }
 }
