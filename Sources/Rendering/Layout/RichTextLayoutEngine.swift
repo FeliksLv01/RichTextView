@@ -6,14 +6,13 @@ public final class RichTextLayoutEngine: @unchecked Sendable {
     private struct Slot: Hashable {
         let rootID: String
         let id: String
-        let widthPx: Int
+        let width: CGFloat
     }
 
     private struct CachedTextLayout {
         var text: NSAttributedString { layout.attributedText }
         let layout: RichCoreTextLayout
         var estimatedCost: Int { 4_096 + text.length * 2 + layout.lines.count * 512 }
-        let width: CGFloat
         let signature: Int
         let maximumNumberOfLines: Int
         let lineBreakMode: NSLineBreakMode
@@ -51,7 +50,6 @@ public final class RichTextLayoutEngine: @unchecked Sendable {
     private let lock = NSLock()
     private let cacheCapacity: Int
     private let costLimit: Int
-    private let widthScale: CGFloat
     private var cachedCost = 0
     private var slots: [Slot: CachedTextLayout] = [:]
     private var access: UInt64 = 0
@@ -61,7 +59,6 @@ public final class RichTextLayoutEngine: @unchecked Sendable {
         self.cacheCapacity = max(1, cacheCapacity)
         let bytesPerEntry = 16 * 1_024
         costLimit = min(self.cacheCapacity, Int.max / bytesPerEntry) * bytesPerEntry
-        widthScale = max(1, UITraitCollection.current.displayScale)
         cacheObservers = [UIApplication.didReceiveMemoryWarningNotification, UIApplication.didEnterBackgroundNotification].map { name in
             NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { [weak self] _ in
                 self?.removeAllCachedLayouts()
@@ -347,17 +344,16 @@ public final class RichTextLayoutEngine: @unchecked Sendable {
 
     private func canFlattenAsInline(_ container: RichContainerElement, width: CGFloat) -> Bool {
         container.children.allSatisfy { child in
+            guard child.display == .inline else { return false }
             if let latex = child as? RichLatexElement, latex.size.width > width {
                 return false
             }
-            if child is RichTextElement || child is RichTextBadgeElement || child is RichImageElement {
+            if child is RichTextElement || child is RichTextBadgeElement || child is RichImageElement
+                || child is RichAttachmentElement {
                 return true
             }
-            if child is RichAttachmentElement {
-                return child.display == .inline
-            }
             if let nested = child as? RichContainerElement {
-                return nested.display == .inline && canFlattenAsInline(nested, width: width)
+                return canFlattenAsInline(nested, width: width)
             }
             return false
         }
@@ -370,14 +366,14 @@ public final class RichTextLayoutEngine: @unchecked Sendable {
     }
 
     private func slot(rootID: String, id: String, width: CGFloat) -> Slot {
-        Slot(rootID: rootID, id: id, widthPx: Int((min(width, 100_000) * widthScale).rounded()))
+        Slot(rootID: rootID, id: id, width: width)
     }
 
     private func reusableRun(for block: RichContainerElement, state: LayoutState) -> RichTextRunBox? {
         guard state.cachesLayouts else { return nil }
         let key = slot(rootID: state.rootID, id: block.id, width: state.width)
         return lock.withLock {
-            guard let entry = slots[key], entry.width == state.width, entry.block === block,
+            guard let entry = slots[key], entry.block === block,
                   let run = entry.run, run.isSelectable == state.isSelectable,
                   run.globalRange.location == state.globalTextLocation,
                   run.frame.origin == CGPoint(x: state.originX, y: state.cursorY) else { return nil }
@@ -404,7 +400,7 @@ public final class RichTextLayoutEngine: @unchecked Sendable {
                     if let prior = slots.removeValue(forKey: key) { cachedCost -= prior.estimatedCost }
                 }
             } else if let cached = lock.withLock({ slots[key] }),
-                      cached.width == width, cached.signature == content.signature,
+                      cached.signature == content.signature,
                       cached.maximumNumberOfLines == content.maximumNumberOfLines,
                       cached.lineBreakMode == content.lineBreakMode,
                       cached.text.isEqual(to: content.text) {
@@ -431,7 +427,6 @@ public final class RichTextLayoutEngine: @unchecked Sendable {
         access &+= 1
         let cached = CachedTextLayout(
             layout: layout,
-            width: width,
             signature: content.signature,
             maximumNumberOfLines: content.maximumNumberOfLines,
             lineBreakMode: content.lineBreakMode,
@@ -473,7 +468,6 @@ public final class RichTextLayoutEngine: @unchecked Sendable {
         mutating func append(_ element: RichElement) {
             if RichTextLayoutEngine.shouldCancel { return }
             if !element.isTextSelectable { isSelectable = false }
-            hasher.combine(element.id)
             let action = (element as? RichActionElement)?.action
             switch element {
             case let badge as RichTextBadgeElement:
@@ -585,22 +579,18 @@ public final class RichTextLayoutEngine: @unchecked Sendable {
         }
 
         mutating func content(id: String) -> InlineContent {
-            for segment in segments {
-                hasher.combine(segment.range)
-                hasher.combine(segment.copyText)
-                hasher.combine(segment.action)
-            }
             // Action-only edits reuse Core Text geometry. Keep the original attributes on the run box.
             let range = NSRange(location: 0, length: text.length)
             var drawingText: NSMutableAttributedString?
-            text.enumerateAttribute(.richAction, in: range, options: .longestEffectiveRangeNotRequired) { value, _, stop in
-                guard value != nil else { return }
-                let copy = NSMutableAttributedString(attributedString: text)
-                copy.removeAttribute(.richAction, range: range)
-                drawingText = copy
-                stop.pointee = true
+            for key in [NSAttributedString.Key.richAction, .link] {
+                text.enumerateAttribute(key, in: range, options: .longestEffectiveRangeNotRequired) { value, _, stop in
+                    guard value != nil else { return }
+                    let copy = drawingText ?? NSMutableAttributedString(attributedString: text)
+                    copy.removeAttribute(key, range: range)
+                    drawingText = copy
+                    stop.pointee = true
+                }
             }
-            hasher.combine(isSelectable)
             return InlineContent(
                 id: id,
                 isCacheable: isCacheable,

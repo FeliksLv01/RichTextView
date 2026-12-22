@@ -166,18 +166,30 @@ public final class RichMarkdownStreamSession {
             self.task = nil
             guard !self.isCancelled, let view = self.view else { return }
 
-            if let update {
-                view.apply(update.layout)
-                if update.isComplete {
-                    self.isComplete = true
-                    self.stopDisplayLink()
-                    if self.options.animatesStreamingChanges { view.animatesStreamingChanges = false }
+            let widthChanged = self.currentWidth > 0 && self.currentWidth != width
+            let traitsChanged = view.traitCollection != traits
+            let isStale = widthChanged || traitsChanged
+
+            if isStale {
+                self.needsRelayout = true
+            } else {
+                if self.currentWidth > 0 { self.needsRelayout = false }
+                if let update {
+                    view.apply(update.layout)
+                    if update.isComplete {
+                        self.isComplete = true
+                        self.stopDisplayLink()
+                        if self.options.animatesStreamingChanges { view.animatesStreamingChanges = false }
+                    }
+                    self.onUpdate?(update)
                 }
-                self.onUpdate?(update)
             }
 
-            if self.currentWidth > 0, abs(self.currentWidth - width) > 0.5 { self.needsRelayout = true }
-            if timestamp == nil, !self.pending.isEmpty || self.needsRelayout { self.runPass(at: nil) }
+            if self.needsRelayout && self.currentWidth > 0 {
+                self.runPass(at: nil)
+            } else if timestamp == nil, !self.pending.isEmpty {
+                self.runPass(at: nil)
+            }
         }
     }
 }
@@ -199,10 +211,17 @@ private actor Pipeline {
     private let configuration: RichContentRenderingConfiguration
     private let resolver: (any RichContentPresentationResolving)?
 
+    private struct RenderedState: Equatable {
+        let document: RichContentDocument
+        let width: CGFloat
+        let traits: UITraitCollection
+        let isComplete: Bool
+        let resolverInputs: AnyHashable?
+    }
+
     private var lastFrame: RichContentRevealResult?
     private var isFinished = false
-    private var lastWidth: CGFloat = 0
-    private var lastTraits: UITraitCollection?
+    private var lastRendered: RenderedState?
 
     init(options: RichMarkdownStreamOptions) {
         stream = RichMarkdownStream(
@@ -225,7 +244,6 @@ private actor Pipeline {
         width: CGFloat,
         traits: UITraitCollection
     ) -> RichMarkdownStreamUpdate? {
-        var didReceive = false
         for chunk in chunks {
             let update = stream.append(chunk.text, isFinal: chunk.isFinal)
             writer?.receive(update.document, replaceFrom: update.replaceFrom, isFinal: chunk.isFinal)
@@ -234,26 +252,29 @@ private actor Pipeline {
                 lastFrame = RichContentRevealResult(document: update.document, visibleUnitCount: units, totalUnitCount: units)
             }
             if chunk.isFinal { isFinished = true }
-            didReceive = true
         }
 
-        let geometryChanged = abs(lastWidth - width) > 0.5 || lastTraits != traits
         if let timestamp, var writer {
             if let next = writer.frame(at: timestamp) {
                 lastFrame = next
-            } else if !geometryChanged {
-                self.writer = writer
-                return nil
             }
             self.writer = writer
-        } else if !didReceive && !geometryChanged {
-            return nil
         }
 
         guard let frame = lastFrame, !Task.isCancelled else { return nil }
         let complete = writer?.isComplete ?? isFinished
-        lastWidth = width
-        lastTraits = traits
+        let target = RenderedState(
+            document: frame.document,
+            width: width,
+            traits: traits,
+            isComplete: complete,
+            resolverInputs: resolver.map { AnyHashable($0.inputs) }
+        )
+        if configuration.textForegroundColorResolver == nil,
+           configuration.leadingElements.isEmpty,
+           lastRendered == target {
+            return nil
+        }
 
         var layout: RichTextLayout?
         traits.performAsCurrent {
@@ -267,6 +288,7 @@ private actor Pipeline {
             layout = engine.layout(snapshot: snapshot, constrainedTo: CGSize(width: width, height: .greatestFiniteMagnitude))
         }
         guard let layout else { return nil }
+        lastRendered = target
         return RichMarkdownStreamUpdate(
             document: frame.document,
             layout: layout,

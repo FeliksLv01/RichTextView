@@ -137,12 +137,96 @@ final class RichTextLayoutEngineTests: XCTestCase {
         XCTAssertEqual(original.actionIdentifier(at: point), "first")
         let changedAction = try run("second", "Copy A")
         XCTAssertEqual(changedAction.actionIdentifier(at: point), "second")
-        XCTAssertFalse(original.layout === changedAction.layout)
+        XCTAssertFalse(original === changedAction)
+        XCTAssertTrue(original.layout === changedAction.layout)
         let changedCopy = try run("second", "Copy B")
         XCTAssertEqual(changedCopy.segments.first?.copyText, "Copy B")
-        XCTAssertFalse(changedAction.layout === changedCopy.layout)
+        XCTAssertFalse(changedAction === changedCopy)
+        XCTAssertTrue(changedAction.layout === changedCopy.layout)
         XCTAssertNil(try run("", "Copy B").actionIdentifier(at: point))
         XCTAssertEqual(engine.cachedLayoutCount, 1)
+    }
+
+    func testLinkAttributeAndSelectabilityChangesReuseCoreTextLayout() throws {
+        let engine = RichTextLayoutEngine()
+        let size = CGSize(width: 200, height: 80)
+        func run(urlString: String, isSelectable: Bool) throws -> RichTextRunBox {
+            let text = NSMutableAttributedString(
+                string: "Visit docs",
+                attributes: [
+                    .font: UIFont.systemFont(ofSize: 16),
+                    .link: try XCTUnwrap(URL(string: urlString))
+                ]
+            )
+            let element = RichTextElement(id: "link", attributedText: text)
+            let container = RichContainerElement(id: "box", children: [element])
+            container.isTextSelectable = isSelectable
+            let snapshot = RichElementSnapshot(root: RichContainerElement(id: "root", children: [container]))
+            return try XCTUnwrap(engine.layout(snapshot: snapshot, constrainedTo: size).textRunBoxes.first)
+        }
+
+        let first = try run(urlString: "https://example.com/a", isSelectable: true)
+        let second = try run(urlString: "https://example.com/b", isSelectable: true)
+        XCTAssertFalse(first === second)
+        XCTAssertTrue(first.layout === second.layout)
+        XCTAssertEqual(first.interactiveRegions.first?.action, RichAction(.link(try XCTUnwrap(URL(string: "https://example.com/a")))))
+        XCTAssertEqual(second.interactiveRegions.first?.action, RichAction(.link(try XCTUnwrap(URL(string: "https://example.com/b")))))
+
+        let nonSelectable = try run(urlString: "https://example.com/b", isSelectable: false)
+        XCTAssertFalse(second === nonSelectable)
+        XCTAssertTrue(second.layout === nonSelectable.layout)
+        XCTAssertTrue(second.isSelectable)
+        XCTAssertFalse(nonSelectable.isSelectable)
+    }
+
+    func testNestedContainerDoesNotFlattenBlockTextAndImageElements() throws {
+        let engine = RichTextLayoutEngine()
+        let font = UIFont.systemFont(ofSize: 16)
+        let textA = RichTextElement(id: "t1", attributedText: NSAttributedString(string: "First", attributes: [.font: font]), display: .block)
+        let textB = RichTextElement(id: "t2", attributedText: NSAttributedString(string: "Second", attributes: [.font: font]), display: .block)
+        let textNested = RichContainerElement(id: "nested-text", children: [textA, textB], spacing: 8)
+        let textLayout = engine.layout(
+            snapshot: RichElementSnapshot(root: RichContainerElement(id: "root-text", children: [textNested])),
+            constrainedTo: CGSize(width: 240, height: CGFloat.greatestFiniteMagnitude)
+        )
+        XCTAssertEqual(textLayout.textRunBoxes.count, 2)
+        XCTAssertEqual(textLayout.textRunBoxes[1].frame.minY - textLayout.textRunBoxes[0].frame.maxY, 8, accuracy: 0.01)
+
+        let image = RichImageElement(
+            id: "img",
+            source: RichImageSource(identifier: "block-img", image: nil),
+            size: CGSize(width: 200, height: 200),
+            font: font,
+            display: .block
+        )
+        let imageNested = RichContainerElement(id: "nested-image", children: [image])
+        let imageLayout = engine.layout(
+            snapshot: RichElementSnapshot(root: RichContainerElement(id: "root-image", children: [imageNested])),
+            constrainedTo: CGSize(width: 240, height: CGFloat.greatestFiniteMagnitude)
+        )
+        XCTAssertTrue(imageLayout.textRunBoxes.isEmpty)
+        XCTAssertEqual(imageLayout.imageRunBoxes.count, 1)
+        XCTAssertEqual(imageLayout.imageRunBoxes[0].frame.size, CGSize(width: 200, height: 200))
+    }
+
+    func testFractionalWidthChangesDoNotOverwriteEachOtherAndRespectCapacity() throws {
+        let engine = RichTextLayoutEngine(cacheCapacity: 3)
+        func layout(width: CGFloat) throws -> RichCoreTextLayout {
+            let text = RichTextElement(id: "p", attributedText: NSAttributedString(string: "Fractional width cache"))
+            let snapshot = RichElementSnapshot(root: RichContainerElement(id: "root", children: [text]))
+            return try XCTUnwrap(engine.layout(snapshot: snapshot, constrainedTo: CGSize(width: width, height: 200)).textRunBoxes.first?.layout)
+        }
+        let w0 = try layout(width: 200.0)
+        let w1 = try layout(width: 200.1)
+        let w2 = try layout(width: 200.2)
+        XCTAssertEqual(engine.cachedLayoutCount, 3)
+        XCTAssertTrue(try layout(width: 200.0) === w0)
+        XCTAssertTrue(try layout(width: 200.1) === w1)
+        _ = try layout(width: 200.3)
+        XCTAssertEqual(engine.cachedLayoutCount, 3)
+        XCTAssertTrue(try layout(width: 200.0) === w0)
+        XCTAssertTrue(try layout(width: 200.1) === w1)
+        XCTAssertFalse(try layout(width: 200.2) === w2)
     }
 
     func testStreamingSlotsReplacePrefixesAndEvictLeastRecentlyUsedWidth() throws {

@@ -1572,6 +1572,78 @@ final class RichSelectionTests: XCTestCase {
         XCTAssertEqual(subpathCount, 1)
     }
 
+    func testSetContentSkipsRedundantLayoutForIdenticalDocumentAndRefreshesOnChanges() throws {
+        final class TestResolver: RichContentPresentationResolving {
+            let inputs: Int
+            init(inputs: Int) { self.inputs = inputs }
+        }
+        let view = RichTextView(frame: CGRect(x: 0, y: 0, width: 240, height: 100))
+        view.laysOutAsynchronously = false
+        let doc = RichContentDocument(id: "doc", children: [.paragraph(id: "p", text: "abc")])
+        let resolver1 = TestResolver(inputs: 1)
+
+        view.setContent(doc, configuration: .standard, resolver: resolver1)
+        let initial = try XCTUnwrap(view.currentLayout)
+
+        view.setContent(RichContentDocument(id: "doc", children: [.paragraph(id: "p", text: "abc")]),
+                        configuration: .standard,
+                        resolver: TestResolver(inputs: 1))
+        XCTAssertTrue(view.currentLayout === initial)
+
+        // Equal-length text replacement
+        view.setContent(RichContentDocument(id: "doc", children: [.paragraph(id: "p", text: "abd")]),
+                        configuration: .standard,
+                        resolver: resolver1)
+        let afterText = try XCTUnwrap(view.currentLayout)
+        XCTAssertFalse(afterText === initial)
+        XCTAssertEqual(afterText.textRunBoxes.first?.text.string, "abd")
+
+        // Style change
+        view.setContent(RichContentDocument(id: "doc", children: [.paragraph(id: "p", text: "abd", style: RichTextStyle(bold: true))]),
+                        configuration: .standard,
+                        resolver: resolver1)
+        let afterStyle = try XCTUnwrap(view.currentLayout)
+        XCTAssertFalse(afterStyle === afterText)
+
+        // Configuration change
+        let altFont = UIFont.systemFont(ofSize: 20)
+        let altConfig = RichContentRenderingConfiguration(
+            font: altFont,
+            lineHeight: altFont.lineHeight,
+            textColor: .label,
+            secondaryTextColor: .secondaryLabel,
+            linkColor: .link,
+            currentMentionTextColor: .label,
+            currentMentionBackgroundColor: .tertiarySystemFill,
+            contrastBackgroundColor: .secondarySystemBackground,
+            blockQuoteColor: .separator,
+            codeBackgroundColor: .secondarySystemBackground,
+            highlightTextColor: .label,
+            highlightBackgroundColor: .systemYellow
+        )
+        view.setContent(RichContentDocument(id: "doc", children: [.paragraph(id: "p", text: "abd", style: RichTextStyle(bold: true))]),
+                        configuration: altConfig,
+                        resolver: resolver1)
+        let afterConfig = try XCTUnwrap(view.currentLayout)
+        XCTAssertFalse(afterConfig === afterStyle)
+
+        // Resolver inputs change
+        view.setContent(RichContentDocument(id: "doc", children: [.paragraph(id: "p", text: "abd", style: RichTextStyle(bold: true))]),
+                        configuration: altConfig,
+                        resolver: TestResolver(inputs: 2))
+        let afterResolver = try XCTUnwrap(view.currentLayout)
+        XCTAssertFalse(afterResolver === afterConfig)
+
+        // Width change
+        view.bounds.size.width = 180
+        view.setContent(RichContentDocument(id: "doc", children: [.paragraph(id: "p", text: "abd", style: RichTextStyle(bold: true))]),
+                        configuration: altConfig,
+                        resolver: TestResolver(inputs: 2))
+        let afterWidth = try XCTUnwrap(view.currentLayout)
+        XCTAssertFalse(afterWidth === afterResolver)
+        XCTAssertEqual(afterWidth.constrainedSize.width, 180)
+    }
+
     private func enableSelection(in view: RichTextView) throws -> RichSelectionController {
         view.isTextSelectionEnabled = true
         let press = try XCTUnwrap(view.gestureRecognizers?.first { $0 is UILongPressGestureRecognizer })

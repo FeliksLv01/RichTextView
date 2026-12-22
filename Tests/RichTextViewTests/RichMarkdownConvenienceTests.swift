@@ -230,4 +230,89 @@ final class RichMarkdownConvenienceTests: XCTestCase {
         await fulfillment(of: [finished], timeout: 3.0)
         XCTAssertEqual(renderedText(in: cjkView), "我按默认的开发测试包（buildType=106）尝试了")
     }
+
+    func testTypewriterCompletionAppliesPendingWidthUpdateAndDiscardsStaleLayout() async {
+        let view = RichTextView(frame: CGRect(x: 0, y: 0, width: 320, height: 100))
+        let finished = expectation(description: "typewriter finishes with updated width")
+        var updates: [RichMarkdownStreamUpdate] = []
+        var didResize = false
+
+        let options = RichMarkdownStreamOptions(
+            pacing: .typewriter(unitsPerSecond: 200, maximumStep: 4)
+        )
+        var session: RichMarkdownStreamSession?
+        session = view.makeMarkdownStream(options: options) { update in
+            updates.append(update)
+            if !didResize, !update.isComplete {
+                didResize = true
+                session?.updateLayout(constrainedWidth: 160)
+            }
+            if update.isComplete {
+                finished.fulfill()
+            }
+        }
+
+        session?.append("Alpha beta gamma delta epsilon zeta eta theta")
+        session?.finish()
+
+        await fulfillment(of: [finished], timeout: 3.0)
+
+        XCTAssertTrue(didResize)
+        XCTAssertEqual(session?.isComplete, true)
+        XCTAssertFalse(view.animatesStreamingChanges)
+        XCTAssertEqual(updates.last?.layout.constrainedSize.width, 160)
+        XCTAssertEqual(view.currentLayout?.constrainedSize.width, 160)
+        XCTAssertTrue(updates.filter(\.isComplete).allSatisfy { $0.layout.constrainedSize.width == 160 })
+    }
+
+    func testStreamSessionSkipsUnchangedVisibleContentAndRefreshesEqualLengthChanges() async throws {
+        let docA = RichContentDocument(id: "d", children: [.paragraph(id: "p", text: "abc")])
+        let docB = RichContentDocument(id: "d", children: [.paragraph(id: "p", text: "abd")])
+        let docBold = RichContentDocument(id: "d", children: [.paragraph(id: "p", text: "abc", style: RichTextStyle(bold: true))])
+        let docAction = RichContentDocument(id: "d", children: [
+            RichContentNode(id: "p", type: .paragraph, children: [
+                RichContentNode(id: "t", type: .text, content: RichTextContent(text: "abc"), action: RichAction(.custom("tap")))
+            ])
+        ])
+        XCTAssertEqual(docA, RichContentDocument(id: "d", children: [.paragraph(id: "p", text: "abc")]))
+        XCTAssertNotEqual(docA, docB)
+        XCTAssertNotEqual(docA, docBold)
+        XCTAssertNotEqual(docA, docAction)
+
+        let view = RichTextView(frame: CGRect(x: 0, y: 0, width: 320, height: 100))
+        var updates: [RichMarkdownStreamUpdate] = []
+        let firstUpdate = expectation(description: "first preview update")
+        let linkClosed = expectation(description: "link closed update")
+        let finished = expectation(description: "stream finishes")
+
+        let session = view.makeMarkdownStream { update in
+            updates.append(update)
+            if updates.count == 1 {
+                firstUpdate.fulfill()
+            } else if !update.isComplete, update.document.root.containsNode(ofType: .link) {
+                linkClosed.fulfill()
+            }
+            if update.isComplete {
+                finished.fulfill()
+            }
+        }
+
+        session.append("[Click](https://exa")
+        await fulfillment(of: [firstUpdate], timeout: 3.0)
+        XCTAssertEqual(updates.last?.document.plainText, "Click")
+
+        session.append("mple.com/path")
+        try await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertEqual(updates.count, 1)
+
+        session.append(")")
+        await fulfillment(of: [linkClosed], timeout: 3.0)
+        XCTAssertEqual(updates.last?.document.plainText, "Click")
+        XCTAssertFalse(try XCTUnwrap(view.currentLayout).interactiveRegions.isEmpty)
+
+        session.finish()
+        await fulfillment(of: [finished], timeout: 3.0)
+        XCTAssertTrue(session.isComplete)
+        XCTAssertEqual(updates.last?.isComplete, true)
+    }
 }

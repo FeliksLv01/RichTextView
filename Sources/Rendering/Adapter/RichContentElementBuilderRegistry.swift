@@ -17,6 +17,10 @@ public struct RichContentElementBuilderRegistry {
         buildersByType[nodeType]
     }
 
+    var builderInputsSnapshot: [RichContentNodeType: AnyHashable] {
+        buildersByType.mapValues(\.erasedInputs)
+    }
+
     public func registering(_ builder: any RichContentElementBuilding) -> Self {
         precondition(buildersByType[builder.nodeType] == nil, "Duplicate rich element builder: \(builder.nodeType.rawValue)")
         return Self(builders: Array(buildersByType.values) + [builder])

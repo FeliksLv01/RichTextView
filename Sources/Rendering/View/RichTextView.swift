@@ -23,6 +23,30 @@ public final class RichTextView: UIView, RichRenderLayerDelegate {
         let registry: RichContentElementBuilderRegistry?
     }
 
+    private struct DocumentRenderSignature {
+        let document: RichContentDocument
+        let configuration: RichContentRenderingConfiguration
+        let resolverType: ObjectIdentifier?
+        let resolverInputs: AnyHashable?
+        let registryToken: UUID?
+        let builderInputs: [RichContentNodeType: AnyHashable]?
+        let codeHighlightingPlugin: ObjectIdentifier?
+        let width: CGFloat
+        let traits: UITraitCollection
+
+        func matches(_ other: Self) -> Bool {
+            document == other.document
+                && configuration.matchesForReuse(other.configuration)
+                && resolverType == other.resolverType
+                && resolverInputs == other.resolverInputs
+                && registryToken == other.registryToken
+                && builderInputs == other.builderInputs
+                && codeHighlightingPlugin == other.codeHighlightingPlugin
+                && width == other.width
+                && traits == other.traits
+        }
+    }
+
     public override class var layerClass: AnyClass { RichRenderLayer.self }
 
     public var text: String? {
@@ -142,6 +166,7 @@ public final class RichTextView: UIView, RichRenderLayerDelegate {
     private var memoryWarningObserver: NSObjectProtocol?
     private var documentRenderer: RichContentRenderer?
     private var documentRendererRegistryToken: UUID?
+    private var lastDocumentSignature: DocumentRenderSignature?
     // Core Animation can request tiles on a background thread long after display() returns.
     private var currentTileTask: RichRenderLayerDisplayTask?
     private var imageRevision: UInt = 0
@@ -188,9 +213,18 @@ public final class RichTextView: UIView, RichRenderLayerDelegate {
         resolver: (any RichContentPresentationResolving)? = nil,
         registry: RichContentElementBuilderRegistry? = nil
     ) {
-        switchSource(to: .document(DocumentContent(
+        let content = DocumentContent(
             document: document, configuration: configuration, resolver: resolver, registry: registry
-        )))
+        )
+        if case .document = source, bounds.width > 0, let lastDocumentSignature {
+            let hasValidLayout = (currentLayout != nil && layoutTask == nil)
+                || (laysOutAsynchronously && layoutTask != nil)
+            if hasValidLayout, lastDocumentSignature.matches(makeDocumentSignature(content, width: bounds.width)) {
+                source = .document(content)
+                return
+            }
+        }
+        switchSource(to: .document(content))
         updateDocumentContent()
     }
 
@@ -312,6 +346,7 @@ public final class RichTextView: UIView, RichRenderLayerDelegate {
         if documentContent == nil {
             documentRenderer = nil
             documentRendererRegistryToken = nil
+            lastDocumentSignature = nil
         }
         simpleTextActions.removeAll()
         simpleTextActionHandlers.removeAll()
@@ -643,9 +678,28 @@ public final class RichTextView: UIView, RichRenderLayerDelegate {
         guard bounds.width > 0 else {
             currentSnapshot = nil
             lastLayoutWidth = 0
+            lastDocumentSignature = nil
             return
         }
+        lastDocumentSignature = makeDocumentSignature(documentContent, width: bounds.width)
         scheduleLayout(for: makeDocumentSnapshot(documentContent, constrainedWidth: bounds.width))
+    }
+
+    private func makeDocumentSignature(
+        _ content: DocumentContent,
+        width: CGFloat
+    ) -> DocumentRenderSignature {
+        DocumentRenderSignature(
+            document: content.document,
+            configuration: content.configuration,
+            resolverType: content.resolver.map { ObjectIdentifier(type(of: $0)) },
+            resolverInputs: content.resolver.map { AnyHashable($0.inputs) },
+            registryToken: content.registry?.token,
+            builderInputs: content.registry?.builderInputsSnapshot,
+            codeHighlightingPlugin: RichCodeBlockHighlighting.pluginIdentifier,
+            width: width,
+            traits: traitCollection
+        )
     }
 
     private func makeDocumentSnapshot(

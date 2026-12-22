@@ -45,6 +45,10 @@ public enum RichCodeBlockHighlighting {
         )
     }
 
+    static var pluginIdentifier: ObjectIdentifier? {
+        storage.plugin.map(ObjectIdentifier.init)
+    }
+
     private static let storage = RichCodeBlockHighlightingStorage()
 }
 

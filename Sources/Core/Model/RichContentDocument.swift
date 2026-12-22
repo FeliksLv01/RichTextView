@@ -126,3 +126,19 @@ public extension RichContentNode {
         return children.map(\.plainText).joined(separator: separator)
     }
 }
+
+extension RichContentNode: Equatable {
+    public static func == (lhs: RichContentNode, rhs: RichContentNode) -> Bool {
+        lhs.id == rhs.id
+            && lhs.type == rhs.type
+            && lhs.action == rhs.action
+            && lhs.content.matches(rhs.content)
+            && lhs.children == rhs.children
+    }
+}
+
+extension RichContentDocument: Equatable {
+    public static func == (lhs: RichContentDocument, rhs: RichContentDocument) -> Bool {
+        lhs.root == rhs.root
+    }
+}
