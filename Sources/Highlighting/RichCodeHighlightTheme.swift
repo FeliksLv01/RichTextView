@@ -1,4 +1,4 @@
-/// A CSS theme bundled with HighlighterSwift, identified by its filename without .css.
+/// A built-in SyntaxHighlightKit palette, identified by its original theme name.
 public struct RichCodeHighlightTheme: Hashable, Sendable {
     let name: String
 

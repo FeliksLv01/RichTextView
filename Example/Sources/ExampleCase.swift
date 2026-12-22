@@ -49,7 +49,7 @@ enum ExampleCase: String, CaseIterable {
     var note: String {
         switch self {
         case .codeHighlighting:
-            "Compare ten code samples rendered with the GitHub theme bundled with HighlighterSwift."
+            "Compare ten code samples rendered with the GitHub theme bundled with SyntaxHighlightKit."
         case .longDocument:
             "Scroll between field notes and watch the memory reading. Swipe a table sideways, copy a Swift sample, or drag a selection across paragraphs."
         case .math:
@@ -451,7 +451,7 @@ enum ExampleCase: String, CaseIterable {
     | :-- | :-- | --: |
     | Node tree | Stable semantic content | Reconciled by node ID |
     | Table | Nested rich cell content | Rows update without replacing the outer attachment |
-    | Code block | HighlighterSwift | Reuse cached code blocks |
+    | Code block | SyntaxHighlightKit | Reuse cached code blocks |
 
     ```swift
     let view = RichTextView()

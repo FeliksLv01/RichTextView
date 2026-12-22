@@ -804,7 +804,7 @@ final class RichMarkdownParserTests: XCTestCase {
         ))
     }
 
-    func testHighlightingUsesBundledCSSAndPreservesSource() throws {
+    func testHighlightingUsesNativePalettesAndPreservesSource() throws {
         let code = "def greet():\n    return \"你好👋 <&>\""
         func render(_ theme: RichCodeHighlightTheme) -> RichCodeBlockPresentation? {
             RichCodeBlockHighlighting.presentation(for: code, language: " PY ", nodeID: "sample", theme: theme)
@@ -862,19 +862,66 @@ final class RichMarkdownParserTests: XCTestCase {
         }
     }
 
-    func testBuiltInCodeBlockHighlightingPreservesStreamingPrefixes() throws {
-        RichCodeBlockHighlighting.useBuiltIn(theme: .github, maximumCachedCodeBlocks: 8)
+    func testStreamingHighlightingMatchesFullRenderingAcrossAppendsAndEdits() throws {
+        let theme = RichCodeHighlightTheme(name: "github-dark")
+        RichCodeBlockHighlighting.useBuiltIn(theme: theme, maximumCachedCodeBlocks: 2)
         defer { RichCodeBlockHighlighting.unregister() }
 
-        for index in 0..<40 {
-            let source = String("let streamingValue = \(index)".prefix(index % 24 + 1))
-            let presentation = try XCTUnwrap(RichCodeBlockHighlighting.presentation(
-                for: source,
-                language: "swift",
-                nodeID: "streaming-code-\(index)"
+        func verify(_ code: String, _ language: String, _ id: String = "snippet") throws {
+            let actual = try XCTUnwrap(RichCodeBlockHighlighting.presentation(
+                for: code, language: language, nodeID: id, streaming: true
             ))
-            XCTAssertEqual(presentation.attributedCode.string, source)
+            let expected = try XCTUnwrap(RichCodeBlockHighlighting.presentation(
+                for: code, language: language, nodeID: id, theme: theme
+            ))
+            XCTAssertTrue(actual.attributedCode.string.utf8.elementsEqual(code.utf8))
+            XCTAssertEqual(actual.attributedCode, expected.attributedCode)
+            XCTAssertEqual(actual.backgroundColor, expected.backgroundColor)
         }
+
+        var code = ""
+        for chunk in ["let", " x = ", "42\n", "// e", "\u{301}", " 👩", "\u{200D}💻", "\r", "\n", "let y = \"", "你好", "\""] {
+            code += chunk
+            try verify(code, "swiftlang")
+            try verify("def greet():\n    return 42", "python3", "other")
+        }
+        try verify(code.replacingOccurrences(of: "e\u{301}", with: "é"), "swift")
+        try verify("let x", "swift")
+        try verify("let x = true", "javascript")
+        try verify("let x = true", "swift")
+        try verify("fn main() {", "rust")
+        try verify("fn main() { println!(\"ok\"); }", "rust")
+        XCTAssertNil(RichCodeBlockHighlighting.presentation(
+            for: code, language: "unsupported-language", nodeID: "snippet", streaming: true
+        ))
+    }
+
+    func testStreamingCacheReleasesStateAndKeepsFinalSnapshotSeparate() throws {
+        RichCodeBlockHighlighting.useBuiltIn(maximumCachedCodeBlocks: 2)
+        defer { RichCodeBlockHighlighting.unregister() }
+        func render(_ id: String, streaming: Bool = true) throws -> NSAttributedString {
+            try XCTUnwrap(RichCodeBlockHighlighting.presentation(
+                for: "let price = 42", language: "swift", nodeID: id, streaming: streaming
+            )).attributedCode
+        }
+        let first = try render("one")
+        XCTAssertTrue(first === (try render("one")))
+        let second = try render("two")
+        XCTAssertFalse(first === second)
+        RichCodeBlockHighlighting.releaseIncrementalState(for: "one")
+        XCTAssertTrue(second === (try render("two")))
+        let restarted = try render("one")
+        XCTAssertFalse(first === restarted)
+        let final = try render("one", streaming: false)
+        XCTAssertEqual(final, restarted)
+        XCTAssertFalse(restarted === (try render("one")))
+        let cached = try render("one")
+        NotificationCenter.default.post(name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
+        XCTAssertFalse(cached === (try render("one")))
+        let afterWarning = try render("one")
+        _ = try render("two")
+        _ = try render("three")
+        XCTAssertFalse(afterWarning === (try render("one")))
     }
 
     @MainActor

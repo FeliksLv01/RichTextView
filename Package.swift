@@ -13,7 +13,7 @@ let package = Package(
         .library(name: "RichTextViewMarkdown", targets: ["RichTextViewMarkdown"])
     ],
     dependencies: [
-        .package(url: "https://github.com/smittytone/HighlighterSwift.git", .upToNextMinor(from: "3.1.0")),
+        .package(url: "https://github.com/FeliksLv01/SyntaxHighlightKit.git", .upToNextMinor(from: "0.1.0")),
         .package(url: "https://github.com/FeliksLv01/MarkdownSyntax.git", .upToNextMinor(from: "0.2.2"))
     ],
     targets: [
@@ -35,7 +35,7 @@ let package = Package(
         ),
         .target(
             name: "RichTextViewHighlighting",
-            dependencies: ["RichTextView", .product(name: "Highlighter", package: "HighlighterSwift")],
+            dependencies: ["RichTextView", .product(name: "SyntaxHighlightKit", package: "SyntaxHighlightKit")],
             path: "Sources/Highlighting"
         ),
         .target(

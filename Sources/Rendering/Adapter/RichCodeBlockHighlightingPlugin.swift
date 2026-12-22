@@ -14,6 +14,12 @@ public extension RichCodeBlockHighlightingPlugin {
     func releaseIncrementalState(for nodeID: String) {}
 }
 
+// The optional package adapter needs to distinguish an open fence from a final
+// snapshot. External plugins keep the existing presentation and release hooks.
+package protocol RichStreamingCodeBlockHighlightingPlugin: RichCodeBlockHighlightingPlugin {
+    func streamingPresentation(for code: String, language: String, nodeID: String) -> RichCodeBlockPresentation?
+}
+
 public enum RichCodeBlockHighlighting {
     public static func releaseIncrementalState(for nodeID: String) {
         storage.plugin?.releaseIncrementalState(for: nodeID)
@@ -37,6 +43,9 @@ public enum RichCodeBlockHighlighting {
 
     static func presentation(for code: String, language: String, nodeID: String, streaming: Bool) -> RichCodeBlockPresentation? {
         guard let plugin = storage.plugin else { return nil }
+        if streaming, let incremental = plugin as? any RichStreamingCodeBlockHighlightingPlugin {
+            return incremental.streamingPresentation(for: code, language: language, nodeID: nodeID)
+        }
         defer { if !streaming { plugin.releaseIncrementalState(for: nodeID) } }
         return plugin.codeBlockPresentation(
             for: code,

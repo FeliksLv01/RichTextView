@@ -15,7 +15,7 @@ A UIKit rich-text renderer built on CoreText for Markdown, AI streaming response
 Add `RichTextView` via Swift Package Manager (iOS 15+, Swift 6.2+ toolchain):
 
 ```swift
-.package(url: "https://github.com/FeliksLv01/RichTextView.git", .upToNextMinor(from: "0.3.1"))
+.package(url: "https://github.com/FeliksLv01/RichTextView.git", .upToNextMinor(from: "0.4.0"))
 ```
 
 Link only the products you need:
@@ -24,7 +24,7 @@ Link only the products you need:
 | --- | --- |
 | `RichTextView` | Core UIKit view, CoreText layout engine, tables, selection, and custom nodes |
 | `RichTextViewMarkdown` | Markdown parsing, `setMarkdown(_:)`, and streaming sessions (via [MarkdownSyntax](https://github.com/FeliksLv01/MarkdownSyntax)) |
-| `RichTextViewHighlighting` | Highlights fenced code with [HighlighterSwift](https://github.com/smittytone/HighlighterSwift) |
+| `RichTextViewHighlighting` | Highlights fenced code with [SyntaxHighlightKit](https://github.com/FeliksLv01/SyntaxHighlightKit) |
 | `RichTextViewMath` | Optional iosMath LaTeX typesetting |
 
 If you link `RichTextViewHighlighting` or `RichTextViewMath`, register them once at app launch (otherwise code blocks render as plain text and formulas show their LaTeX source):
@@ -41,22 +41,17 @@ RichLatexElementBuilder.useBuiltIn()
 
 ---
 
-The **Syntax highlighting** example uses HighlighterSwift’s bundled GitHub theme.
-Use a CSS filename without its extension to select another bundled theme.
+### Code highlighting in 0.4.0
+
+The optional highlighting product now uses [SyntaxHighlightKit 0.1.0](https://github.com/FeliksLv01/SyntaxHighlightKit/tree/0.1.0) for native Swift rendering. Existing registration calls, presets and theme names from 0.3.1 continue to work. No JavaScript runtime is needed for highlighting.
+
+The example uses the GitHub theme. Pick a preset or use one of the 249 palette names. To follow an appearance change, register the new theme and render again.
 
 ```swift
 RichCodeBlockHighlighting.useBuiltIn(theme: .init(name: "github-dark"))
 ```
 
-Version 0.3.1 replaces custom token palettes with HighlighterSwift themes.
-Choose a preset or use `RichCodeHighlightTheme(name:)` in place of the previous
-token-style initializer. Configure block padding and corner radius through
-`RichContentRenderingConfiguration`. Theme selection is explicit. Register
-the desired theme and render again when changing appearance.
-
-Use a language identifier or alias on code fences. Unlabeled blocks, unknown
-languages and unavailable themes fall back to plain text. Identical requests
-reuse cached presentations. Changed code is highlighted in full.
+Use a language identifier or alias on code fences. Missing labels, unknown languages and unavailable themes fall back to plain text. During Markdown streaming, the plugin reuses an unchanged prefix for supported languages. It starts a new session after edits or language changes and uses a full render for the final snapshot. The renderer controls padding and corner radius through `RichContentRenderingConfiguration`.
 
 ## Quick Start
 
@@ -190,7 +185,7 @@ Sources
 ├── Core          Unified node-tree model, reveal projector, and typewriter clock
 ├── Rendering     Node builders, CoreText layout engine, views, and selection
 ├── Markdown      Optional MarkdownSyntax adapter, streaming previews, and session API
-├── Highlighting  HighlighterSwift adapter
+├── Highlighting  SyntaxHighlightKit adapter
 └── Math          Optional iosMath typesetting
 ```
 
