@@ -1,5 +1,7 @@
 import RichTextView
+import RichTextViewHighlighting
 import RichTextViewMarkdown
+import RichTextViewMath
 import UIKit
 
 enum ExampleCase: String, CaseIterable {
@@ -76,60 +78,29 @@ enum ExampleCase: String, CaseIterable {
     }
 
     @MainActor
-    func apply(
-        to richTextView: RichTextView,
-        constrainedWidth: CGFloat,
-        resolver: any RichContentPresentationResolving
-    ) {
+    func apply(to richTextView: RichTextView, resolver: any RichContentPresentationResolving) {
         switch self {
         case .longDocument:
             // The detail controller schedules this case outside the main actor.
             return
         case .math:
-            let parsed = RichMarkdownParser(imageSize: CGSize(width: 24, height: 24)).parse(Self.mathMarkdown, documentID: "math-example")
-            apply(document: parsed.document, to: richTextView, constrainedWidth: constrainedWidth, resolver: resolver)
+            richTextView.setMarkdown(Self.mathMarkdown, documentID: "math-example", resolver: resolver)
         case .string:
             applyString(to: richTextView)
         case .attributedImageMix:
             applyAttributedImageMix(to: richTextView)
         case .nodeTree:
-            apply(
-                document: Self.nodeTreeDocument,
-                to: richTextView,
-                constrainedWidth: constrainedWidth,
-                resolver: resolver
-            )
+            richTextView.setContent(Self.nodeTreeDocument, resolver: resolver)
         case .table:
-            let parsed = RichMarkdownParser(imageSize: CGSize(width: 24, height: 24)).parse(
-                Self.tableMarkdown,
-                documentID: "table-example"
-            )
-            apply(
-                document: parsed.document,
-                to: richTextView,
-                constrainedWidth: constrainedWidth,
-                resolver: resolver
-            )
+            richTextView.setMarkdown(Self.tableMarkdown, documentID: "table-example", resolver: resolver)
         case .codeHighlighting:
-            let parsed = RichMarkdownParser().parse(Self.codeSamples, documentID: "highlighting")
-            apply(document: parsed.document, to: richTextView, constrainedWidth: constrainedWidth, resolver: resolver)
+            richTextView.setMarkdown(Self.codeSamples, documentID: "highlighting", resolver: resolver)
         case .markdownSelection:
-            let parsed = RichMarkdownParser(imageSize: CGSize(width: 64, height: 28)).parse(
-                Self.markdown,
-                documentID: "markdown-example"
-            )
-            apply(
-                document: parsed.document,
-                to: richTextView,
-                constrainedWidth: constrainedWidth,
-                resolver: resolver
+            richTextView.setMarkdown(
+                Self.markdown, documentID: "markdown-example", imageSize: CGSize(width: 64, height: 28), resolver: resolver
             )
         case .markdownStreaming, .liveMarkdown:
-            richTextView.setContent(
-                RichContentDocument(id: "streaming-example", children: []),
-                configuration: Self.renderingConfiguration,
-                resolver: resolver
-            )
+            richTextView.setContent(RichContentDocument(id: "streaming-example", children: []), resolver: resolver)
         }
     }
 
@@ -172,20 +143,6 @@ enum ExampleCase: String, CaseIterable {
             attributes: [.font: font, .foregroundColor: UIColor.label]
         ))
         richTextView.attributedText = content
-    }
-
-    @MainActor
-    func apply(
-        document: RichContentDocument,
-        to richTextView: RichTextView,
-        constrainedWidth: CGFloat,
-        resolver: any RichContentPresentationResolving
-    ) {
-        richTextView.setContent(
-            document,
-            configuration: Self.renderingConfiguration,
-            resolver: resolver
-        )
     }
 
     @MainActor
@@ -382,7 +339,7 @@ enum ExampleCase: String, CaseIterable {
                 let nodes = [byline] + update.document.root.children
                 let suffix = RichContentDocument(id: "field-notes", children: Array(nodes.dropFirst(keep)))
                 let root = renderer.render(document: suffix, constrainedWidth: width,
-                    configuration: renderingConfiguration).snapshot.root
+                    configuration: configuration).snapshot.root
                 elements.replaceSubrange(keep..., with: root.children)
                 let snapshot = RichElementSnapshot(root: RichContainerElement(id: root.id,
                     children: elements, spacing: root.spacing))
@@ -525,27 +482,14 @@ enum ExampleCase: String, CaseIterable {
 
     private static let remoteImageURL = "https://github.githubassets.com/images/modules/logos_page/GitHub-Logo.png"
 
-    static var renderingConfiguration: RichContentRenderingConfiguration {
-        let font = UIFont.preferredFont(forTextStyle: .body)
-        return RichContentRenderingConfiguration(
-            font: font,
-            lineHeight: font.lineHeight,
-            textColor: .label,
-            secondaryTextColor: .secondaryLabel,
-            linkColor: .link,
-            currentMentionTextColor: .label,
-            currentMentionBackgroundColor: .tertiarySystemFill,
-            contrastBackgroundColor: .secondarySystemBackground,
-            blockQuoteColor: .separator,
-            codeBackgroundColor: .tertiarySystemFill,
-            codeBlockTextColor: .label,
-            codeBlockBackgroundColor: .systemBackground,
-            codeBlockInsets: RichContainerInsets(top: 12, left: 16, bottom: 12, right: 16),
-            codeBlockCornerRadius: 8,
-            highlightTextColor: .label,
-            highlightBackgroundColor: UIColor.systemYellow.withAlphaComponent(0.35),
-            highlightTokens: ["select", "stable IDs"]
-        )
+    static var configuration: RichTextView.Configuration {
+        var config = RichTextView.Configuration()
+        config.inlineCode.backgroundColor = .tertiarySystemFill
+        config.codeBlock.theme = .github
+        config.math = .iosMath
+        config.highlightBackgroundColor = .systemYellow.withAlphaComponent(0.35)
+        config.highlightTokens = ["select", "stable IDs"]
+        return config
     }
 }
 

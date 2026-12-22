@@ -2,6 +2,8 @@ import UIKit
 
 @MainActor
 public final class RichTextView: UIView, RichRenderLayerDelegate {
+    public typealias Configuration = RichTextViewConfiguration
+
     private typealias SimpleTextAction = (action: RichAction, range: NSRange)
 
     private enum SimpleContent {
@@ -18,19 +20,18 @@ public final class RichTextView: UIView, RichRenderLayerDelegate {
 
     private struct DocumentContent {
         let document: RichContentDocument
-        let configuration: RichContentRenderingConfiguration
+        let configuration: Configuration?
         let resolver: (any RichContentPresentationResolving)?
         let registry: RichContentElementBuilderRegistry?
     }
 
     private struct DocumentRenderSignature {
         let document: RichContentDocument
-        let configuration: RichContentRenderingConfiguration
+        let configuration: Configuration
         let resolverType: ObjectIdentifier?
         let resolverInputs: AnyHashable?
         let registryToken: UUID?
         let builderInputs: [RichContentNodeType: AnyHashable]?
-        let codeHighlightingPlugin: ObjectIdentifier?
         let width: CGFloat
         let traits: UITraitCollection
 
@@ -41,7 +42,6 @@ public final class RichTextView: UIView, RichRenderLayerDelegate {
                 && resolverInputs == other.resolverInputs
                 && registryToken == other.registryToken
                 && builderInputs == other.builderInputs
-                && codeHighlightingPlugin == other.codeHighlightingPlugin
                 && width == other.width
                 && traits == other.traits
         }
@@ -117,6 +117,15 @@ public final class RichTextView: UIView, RichRenderLayerDelegate {
     public var selectionHandler: ((RichSelection?) -> Void)?
     public var selectionMenuActions: ((RichSelection) -> [RichSelectionMenuAction])?
     public weak var selectionMenuPresenter: RichSelectionMenuPresenting?
+    /// Default styles for documents and Markdown. A per-call configuration takes precedence.
+    public var configuration: Configuration {
+        didSet {
+            guard let content = documentContent, content.configuration == nil,
+                  !oldValue.matchesForReuse(configuration) else { return }
+            updateDocumentContent()
+        }
+    }
+
     public let imageLoader: RichImageLoader?
     public var laysOutAsynchronously = true
     /// Fade only newly appended text. Existing content, layout and selection stay unchanged.
@@ -177,10 +186,12 @@ public final class RichTextView: UIView, RichRenderLayerDelegate {
     public init(
         frame: CGRect = .zero,
         layoutEngine: RichTextLayoutEngine = .shared,
-        imageLoader: RichImageLoader? = nil
+        imageLoader: RichImageLoader? = nil,
+        configuration: Configuration = .standard
     ) {
         self.layoutEngine = layoutEngine
         self.imageLoader = imageLoader
+        self.configuration = configuration
         super.init(frame: frame)
         configure()
     }
@@ -209,7 +220,7 @@ public final class RichTextView: UIView, RichRenderLayerDelegate {
 
     public func setContent(
         _ document: RichContentDocument,
-        configuration: RichContentRenderingConfiguration = .standard,
+        configuration: Configuration? = nil,
         resolver: (any RichContentPresentationResolving)? = nil,
         registry: RichContentElementBuilderRegistry? = nil
     ) {
@@ -691,12 +702,11 @@ public final class RichTextView: UIView, RichRenderLayerDelegate {
     ) -> DocumentRenderSignature {
         DocumentRenderSignature(
             document: content.document,
-            configuration: content.configuration,
+            configuration: content.configuration ?? configuration,
             resolverType: content.resolver.map { ObjectIdentifier(type(of: $0)) },
             resolverInputs: content.resolver.map { AnyHashable($0.inputs) },
             registryToken: content.registry?.token,
             builderInputs: content.registry?.builderInputsSnapshot,
-            codeHighlightingPlugin: RichCodeBlockHighlighting.pluginIdentifier,
             width: width,
             traits: traitCollection
         )
@@ -717,7 +727,7 @@ public final class RichTextView: UIView, RichRenderLayerDelegate {
         return renderer.render(
             document: content.document,
             constrainedWidth: constrainedWidth,
-            configuration: content.configuration,
+            configuration: content.configuration ?? configuration,
             resolver: content.resolver
         ).snapshot
     }

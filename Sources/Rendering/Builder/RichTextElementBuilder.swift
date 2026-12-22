@@ -11,7 +11,7 @@ public final class RichTextElementBuilder: RichContentElementBuilding {
         let explicitBackgroundColor = UIColor.richContentColor(content.style.backgroundColor)
         let font = displayFont(
             baseFont: content.style.code
-                ? context.configuration.inlineCodeFont
+                ? context.configuration.inlineCode.font
                 : context.configuration.font,
             style: content.style
         )
@@ -27,7 +27,7 @@ public final class RichTextElementBuilder: RichContentElementBuilding {
         ]
         attributes[.richAction] = node.action
         attributes[.backgroundColor] = explicitBackgroundColor
-            ?? (content.style.code ? context.configuration.codeBackgroundColor : nil)
+            ?? (content.style.code ? context.configuration.inlineCode.backgroundColor : nil)
         if content.style.underline { attributes[.underlineStyle] = NSUnderlineStyle.single.rawValue }
         if content.style.strikethrough { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
         let text = NSMutableAttributedString(string: content.text, attributes: attributes)
@@ -36,11 +36,11 @@ public final class RichTextElementBuilder: RichContentElementBuilding {
             return RichTextBadgeElement(
                 id: node.id,
                 attributedText: text,
-                contentInsets: context.configuration.inlineCodeInsets,
-                cornerRadius: context.configuration.inlineCodeCornerRadius,
-                borderColor: context.configuration.inlineCodeBorderColor,
-                borderWidth: context.configuration.inlineCodeBorderWidth,
-                baselineOffset: context.configuration.inlineCodeBaselineOffset,
+                contentInsets: context.configuration.inlineCode.insets,
+                cornerRadius: context.configuration.inlineCode.cornerRadius,
+                borderColor: context.configuration.inlineCode.borderColor,
+                borderWidth: context.configuration.inlineCode.borderWidth,
+                baselineOffset: context.configuration.inlineCode.baselineOffset,
                 action: node.action
             )
         }
@@ -73,7 +73,7 @@ public final class RichTextElementBuilder: RichContentElementBuilding {
     private func applyHighlights(
         to text: NSMutableAttributedString,
         tokens: [String],
-        configuration: RichContentRenderingConfiguration
+        configuration: RichTextViewConfiguration
     ) {
         let source = text.string
         for token in tokens.map({ $0.trimmingCharacters(in: .whitespacesAndNewlines) }).filter({ !$0.isEmpty }) {
@@ -92,7 +92,7 @@ public final class RichTextElementBuilder: RichContentElementBuilding {
     }
 }
 
-func richParagraphStyle(_ configuration: RichContentRenderingConfiguration) -> NSParagraphStyle {
+func richParagraphStyle(_ configuration: RichTextViewConfiguration) -> NSParagraphStyle {
     let style = NSMutableParagraphStyle()
     style.minimumLineHeight = configuration.lineHeight
     return style

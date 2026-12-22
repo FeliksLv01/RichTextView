@@ -2,11 +2,8 @@ import RichTextView
 import UIKit
 import iosMath
 
-extension RichLatexElementBuilder {
-    /// Register iosMath before creating a renderer.
-    public static func useBuiltIn() {
-        register(RichLatexLayout.self)
-    }
+public extension RichMathRendering {
+    static let iosMath = Self(RichLatexLayout.self)
 }
 
 final class RichLatexLayout: RichFormulaLayout, @unchecked Sendable {

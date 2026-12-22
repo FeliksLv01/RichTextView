@@ -106,7 +106,7 @@ final class ExampleMarkdownTypewriter {
             var layout: RichTextLayout?
             traits.performAsCurrent {
                 let snapshot = renderer.render(document: frame.document, constrainedWidth: width,
-                    configuration: ExampleCase.renderingConfiguration, resolver: resolver,
+                    configuration: ExampleCase.configuration, resolver: resolver,
                     streaming: !writer.isComplete).snapshot
                 layout = engine.layout(snapshot: snapshot,
                     constrainedTo: CGSize(width: width, height: .greatestFiniteMagnitude))

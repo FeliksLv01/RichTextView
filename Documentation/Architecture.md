@@ -11,17 +11,22 @@ Markdown is one built-in input adapter, not the renderer's data model.
 The core `RichTextView` product has no third-party dependencies.
 `RichTextViewMarkdown`, `RichTextViewHighlighting` and `RichTextViewMath` depend on
 the core and add MarkdownSyntax, SyntaxHighlightKit and iosMath respectively.
-The built-in highlighting plugin owns a native engine and serializes access to
-its bounded presentation cache. Completed blocks are keyed by source bytes,
-canonical language and palette. Each open node retains only its latest snapshot
+The view supplies its configuration to document, Markdown and streaming inputs.
+A per-call configuration overrides that default. A stream captures the selected
+style when the session starts. The optional modules supply named themes and
+the iosMath renderer without requiring application startup hooks.
+
+Each code block builder creates a highlighter on demand for the selected theme
+and font. Changing either replaces the highlighter. Highlighters share compiled
+grammars and keep separate bounded caches keyed by source bytes and canonical
+language. Each open node retains only its latest snapshot
 and a streaming session. For matching languages, the adapter compares UTF-8
 bytes and passes just the suffix to the session. Replacements and language
 changes start a new session. The engine rescans the entire block for languages
 without prefix reuse. A final render uses the completed-block cache or a full
 scan, then releases the session. Eviction and memory warnings also release
 stream state. The renderer supplies block padding and corner radius.
-See the
-[installation and migration guide](../README.md#installation) for registration.
+See [view configuration](../README.md#2-configure-a-view) for usage.
 
 Source code is grouped by responsibility:
 
@@ -37,7 +42,7 @@ Sources
 │   ├── Layout      CoreText layout and run boxes
 │   ├── Render      Retained render tree and drawing layer
 │   └── View        UIKit host, interaction, and selection
-├── Highlighting    Code block plugin and bundled theme names
+├── Highlighting    Code block highlighter and bundled theme names
 ├── Math            iosMath implementation of RichFormulaLayout
 └── Markdown
     ├── Adapter     Parser and converter registry

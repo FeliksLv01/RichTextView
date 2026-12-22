@@ -8,16 +8,6 @@ import iosMath
 @testable import RichTextViewHighlighting
 
 final class RichMarkdownParserTests: XCTestCase {
-    override class func setUp() {
-        super.setUp()
-        RichLatexElementBuilder.useBuiltIn()
-    }
-
-    override class func tearDown() {
-        RichLatexElementBuilder.register(nil)
-        super.tearDown()
-    }
-
     func testInlineAndFittedLatexSkipCache() throws {
         let engine = RichTextLayoutEngine()
         for isBlock in [false, true] {
@@ -184,7 +174,7 @@ final class RichMarkdownParserTests: XCTestCase {
         func render(_ latex: String, streaming: Bool = true) -> RichElementSnapshot {
             renderer.render(document: makeParser().parse(
                 "Inline \\(x^2 + y^2\\).\n\n$$\n" + latex + "\n$$", documentID: "math"
-            ).document, constrainedWidth: 320, configuration: .standard, streaming: streaming).snapshot
+            ).document, constrainedWidth: 320, configuration: .init(math: .iosMath), streaming: streaming).snapshot
         }
         let initial = render("x")
         let formulas = flattenElements(initial.root).compactMap { $0 as? RichLatexElement }
@@ -264,7 +254,7 @@ final class RichMarkdownParserTests: XCTestCase {
             documentID: "boxed"
         )
         let snapshot = renderer.render(
-            document: parsed.document, constrainedWidth: 350, configuration: .standard
+            document: parsed.document, constrainedWidth: 350, configuration: .init(math: .iosMath)
         ).snapshot
         let formula = try XCTUnwrap(flattenElements(snapshot.root).compactMap { $0 as? RichLatexElement }.last)
         let layout = RichTextLayoutEngine().layout(
@@ -315,7 +305,7 @@ final class RichMarkdownParserTests: XCTestCase {
         let snapshot = RichContentRenderer().render(
             document: parsed.document,
             constrainedWidth: 320,
-            configuration: .standard
+            configuration: .init(math: .iosMath)
         ).snapshot
         let formula = try XCTUnwrap(flattenElements(snapshot.root).compactMap { $0 as? RichLatexElement }.first)
         let layout = RichTextLayoutEngine().layout(
@@ -614,22 +604,8 @@ final class RichMarkdownParserTests: XCTestCase {
 
     @MainActor
     func testCodeBlockCanRestoreHorizontalScrolling() throws {
-        let font = UIFont.preferredFont(forTextStyle: .body)
-        let configuration = RichContentRenderingConfiguration(
-            font: font,
-            lineHeight: font.lineHeight,
-            textColor: .label,
-            secondaryTextColor: .secondaryLabel,
-            linkColor: .link,
-            currentMentionTextColor: .label,
-            currentMentionBackgroundColor: .tertiarySystemFill,
-            contrastBackgroundColor: .secondarySystemBackground,
-            blockQuoteColor: .separator,
-            codeBackgroundColor: .secondarySystemBackground,
-            codeBlockOverflowBehavior: .horizontalScroll,
-            highlightTextColor: .label,
-            highlightBackgroundColor: .systemYellow
-        )
+        var configuration = RichTextView.Configuration()
+        configuration.codeBlock.overflowBehavior = .horizontalScroll
         let parsed = makeParser().parse(
             "```swift\nlet value = aVeryLongExpressionThatNeedsHorizontalScrolling\n```",
             documentID: "scrolling-code"
@@ -641,7 +617,7 @@ final class RichMarkdownParserTests: XCTestCase {
         )
         let layout = RichTextLayoutEngine().layout(snapshot: rendered.snapshot, constrainedTo: CGSize(width: 120, height: 500))
         let attachment = try XCTUnwrap(layout.attachmentRunBoxes.first?.element)
-        XCTAssertEqual(configuration.codeBlockOverflowBehavior, .horizontalScroll)
+        XCTAssertEqual(configuration.codeBlock.overflowBehavior, .horizontalScroll)
         XCTAssertEqual(attachment.reuseIdentifier, RichCodeBlockViewProvider.reuseIdentifier)
         XCTAssertTrue(attachment.provider is RichCodeBlockViewProvider)
 
@@ -774,22 +750,16 @@ final class RichMarkdownParserTests: XCTestCase {
         XCTAssertTrue(view.isTextSelectionEnabled)
     }
 
-    @MainActor
-    func testRegisteredCodeBlockHighlightingPluginIsUsed() {
-        let plugin = TestCodePlugin(color: .systemGreen)
-        RichCodeBlockHighlighting.register(plugin)
-        defer { RichCodeBlockHighlighting.unregister() }
-
-        renderCodeBlock(resolver: nil)
-
-        XCTAssertEqual(plugin.callCount, 1)
+    private func highlighter(
+        theme: RichCodeBlockStyle.Theme = .github, maximumCachedCodeBlocks: Int = 64
+    ) -> RichSyntaxHighlighter {
+        RichSyntaxHighlighter(theme: theme, font: RichCodeBlockStyle().font, maximumCachedCodeBlocks: maximumCachedCodeBlocks)
     }
 
     func testBuiltInCodeBlockHighlightingParsesSwiftAndFallsBackForUnknownLanguage() throws {
-        RichCodeBlockHighlighting.useBuiltIn(theme: .github)
-        defer { RichCodeBlockHighlighting.unregister() }
+        let engine = highlighter()
 
-        let presentation = try XCTUnwrap(RichCodeBlockHighlighting.presentation(
+        let presentation = try XCTUnwrap(engine.presentation(
             for: "let value = 42",
             language: "swift",
             nodeID: "built-in-code"
@@ -797,17 +767,69 @@ final class RichMarkdownParserTests: XCTestCase {
 
         XCTAssertEqual(presentation.attributedCode.string, "let value = 42")
         XCTAssertNotNil(presentation.attributedCode.attribute(.foregroundColor, at: 0, effectiveRange: nil))
-        XCTAssertNil(RichCodeBlockHighlighting.presentation(
+        XCTAssertNil(engine.presentation(
             for: "value",
             language: "unsupported-language",
             nodeID: "plain-code"
         ))
     }
 
+    func testCodeFontFollowsConfigurationAcrossStreamingAndFullRenders() throws {
+        let font = UIFont.monospacedSystemFont(ofSize: 19, weight: .medium)
+        let config = RichTextView.Configuration(codeBlock: .init(theme: .github, font: font))
+        let renderer = RichContentRenderer()
+        func render(_ text: String, streaming: Bool) throws -> NSAttributedString {
+            let document = makeParser().parse("```swift\n" + text + "\n```", documentID: "font").document
+            let root = renderer.render(document: document, constrainedWidth: 320,
+                                       configuration: config, streaming: streaming).snapshot.root
+            return try XCTUnwrap(root.children.first as? RichCodeBlockElement).attributedCode
+        }
+        _ = try render("let ", streaming: true)
+        let appended = try render("let value = 42", streaming: true)
+        XCTAssertEqual(appended, try render("let value = 42", streaming: false))
+        for offset in [0, appended.length - 1] {
+            XCTAssertEqual(appended.attribute(.font, at: offset, effectiveRange: nil) as? UIFont, font)
+        }
+    }
+
+    @MainActor
+    func testCodeFontCoversPlainBlocksAndLargeSizesWithoutChangingInlineCode() throws {
+        let font = UIFont.monospacedSystemFont(ofSize: 30, weight: .regular)
+        var configuration = RichTextView.Configuration(codeBlock: .init(theme: .github, font: font))
+        let document = makeParser().parse(
+            "`inline`\n\n```swift\nlet x = 1\nlet y = 2\n```\n\n```unknown-lang\nx\ny\n```\n\n```\nx\ny\n```",
+            documentID: "fonts"
+        ).document
+        let renderer = RichContentRenderer()
+        func elements() -> [RichElement] {
+            flattenElements(renderer.render(
+                document: document, constrainedWidth: 320, configuration: configuration
+            ).snapshot.root)
+        }
+        let rendered = elements()
+        let inline = try XCTUnwrap(rendered.compactMap { $0 as? RichTextBadgeElement }.first)
+        XCTAssertEqual(inline.attributedText.attribute(.font, at: 0, effectiveRange: nil) as? UIFont, configuration.inlineCode.font)
+        let blocks = rendered.compactMap { $0 as? RichCodeBlockElement }
+        XCTAssertEqual(blocks.count, 3)
+        for block in blocks {
+            let text = block.attributedCode
+            XCTAssertEqual(text.attribute(.font, at: 0, effectiveRange: nil) as? UIFont, font)
+            let layout = try XCTUnwrap(RichCoreTextLayout(attributedText: text, constrainedWidth: 320))
+            XCTAssertEqual(layout.lines.count, 2)
+            let first = try XCTUnwrap(layout.lines.first)
+            let last = try XCTUnwrap(layout.lines.last)
+            XCTAssertGreaterThanOrEqual(last.frame.minY, first.frame.maxY - 1)
+        }
+        configuration = .standard
+        let plain = try XCTUnwrap(elements().compactMap { $0 as? RichCodeBlockElement }.last)
+        XCTAssertEqual(plain.attributedCode.attribute(.font, at: 0, effectiveRange: nil) as? UIFont,
+                       UIFont.monospacedSystemFont(ofSize: 14, weight: .regular))
+    }
+
     func testHighlightingUsesNativePalettesAndPreservesSource() throws {
         let code = "def greet():\n    return \"你好👋 <&>\""
-        func render(_ theme: RichCodeHighlightTheme) -> RichCodeBlockPresentation? {
-            RichCodeBlockHighlighting.presentation(for: code, language: " PY ", nodeID: "sample", theme: theme)
+        func render(_ theme: RichCodeBlockStyle.Theme) -> RichCodeBlockPresentation? {
+            highlighter(theme: theme).presentation(for: code, language: " PY ", nodeID: "sample")
         }
         let light = try XCTUnwrap(render(.github))
         let dark = try XCTUnwrap(render(.init(name: "github-dark")))
@@ -818,16 +840,15 @@ final class RichMarkdownParserTests: XCTestCase {
         XCTAssertNotEqual(light.attributedCode.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? UIColor,
                           dark.attributedCode.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? UIColor)
         XCTAssertNil(render(.init(name: "missing-theme")))
-        for preset in RichCodeHighlightThemePreset.allCases {
-            XCTAssertNotNil(render(.preset(preset)))
+        for theme in [RichCodeBlockStyle.Theme.github, .xcode, .monokai, .dracula] {
+            XCTAssertNotNil(render(theme))
         }
     }
 
     func testHighlightingCacheSeparatesLanguagesEvictsOldBlocksAndClearsOnMemoryWarning() throws {
-        RichCodeBlockHighlighting.useBuiltIn(maximumCachedCodeBlocks: 1)
-        defer { RichCodeBlockHighlighting.unregister() }
+        let engine = highlighter(maximumCachedCodeBlocks: 1)
         func render(_ language: String) throws -> NSAttributedString {
-            try XCTUnwrap(RichCodeBlockHighlighting.presentation(
+            try XCTUnwrap(engine.presentation(
                 for: "let value = 42", language: language, nodeID: "block"
             )).attributedCode
         }
@@ -840,16 +861,13 @@ final class RichMarkdownParserTests: XCTestCase {
         XCTAssertEqual(first, rebuilt)
         NotificationCenter.default.post(name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
         XCTAssertFalse(rebuilt === (try render("swift")))
-        XCTAssertNil(RichCodeBlockHighlighting.presentation(for: "x", language: " ", nodeID: "empty"))
+        XCTAssertNil(engine.presentation(for: "x", language: " ", nodeID: "empty"))
     }
 
     func testConcurrentBundledThemesRemainIsolated() throws {
-        let names = ["github", "github-dark"]
+        let engines = [highlighter(), highlighter(theme: .init(name: "github-dark"))]
         func render(_ index: Int) -> RichCodeBlockPresentation? {
-            RichCodeBlockHighlighting.presentation(
-                for: "let value = \(index)", language: "swift", nodeID: "concurrent",
-                theme: .init(name: names[index % 2])
-            )
+            engines[index % 2].presentation(for: "let value = \(index)", language: "swift", nodeID: "concurrent")
         }
         let light = try XCTUnwrap(render(0)?.backgroundColor)
         let dark = try XCTUnwrap(render(1)?.backgroundColor)
@@ -863,16 +881,16 @@ final class RichMarkdownParserTests: XCTestCase {
     }
 
     func testStreamingHighlightingMatchesFullRenderingAcrossAppendsAndEdits() throws {
-        let theme = RichCodeHighlightTheme(name: "github-dark")
-        RichCodeBlockHighlighting.useBuiltIn(theme: theme, maximumCachedCodeBlocks: 2)
-        defer { RichCodeBlockHighlighting.unregister() }
+        let theme = RichCodeBlockStyle.Theme(name: "github-dark")
+        let engine = highlighter(theme: theme, maximumCachedCodeBlocks: 2)
+        let full = highlighter(theme: theme)
 
         func verify(_ code: String, _ language: String, _ id: String = "snippet") throws {
-            let actual = try XCTUnwrap(RichCodeBlockHighlighting.presentation(
+            let actual = try XCTUnwrap(engine.presentation(
                 for: code, language: language, nodeID: id, streaming: true
             ))
-            let expected = try XCTUnwrap(RichCodeBlockHighlighting.presentation(
-                for: code, language: language, nodeID: id, theme: theme
+            let expected = try XCTUnwrap(full.presentation(
+                for: code, language: language, nodeID: id
             ))
             XCTAssertTrue(actual.attributedCode.string.utf8.elementsEqual(code.utf8))
             XCTAssertEqual(actual.attributedCode, expected.attributedCode)
@@ -891,16 +909,15 @@ final class RichMarkdownParserTests: XCTestCase {
         try verify("let x = true", "swift")
         try verify("fn main() {", "rust")
         try verify("fn main() { println!(\"ok\"); }", "rust")
-        XCTAssertNil(RichCodeBlockHighlighting.presentation(
+        XCTAssertNil(engine.presentation(
             for: code, language: "unsupported-language", nodeID: "snippet", streaming: true
         ))
     }
 
     func testStreamingCacheReleasesStateAndKeepsFinalSnapshotSeparate() throws {
-        RichCodeBlockHighlighting.useBuiltIn(maximumCachedCodeBlocks: 2)
-        defer { RichCodeBlockHighlighting.unregister() }
+        let engine = highlighter(maximumCachedCodeBlocks: 2)
         func render(_ id: String, streaming: Bool = true) throws -> NSAttributedString {
-            try XCTUnwrap(RichCodeBlockHighlighting.presentation(
+            try XCTUnwrap(engine.presentation(
                 for: "let price = 42", language: "swift", nodeID: id, streaming: streaming
             )).attributedCode
         }
@@ -908,7 +925,7 @@ final class RichMarkdownParserTests: XCTestCase {
         XCTAssertTrue(first === (try render("one")))
         let second = try render("two")
         XCTAssertFalse(first === second)
-        RichCodeBlockHighlighting.releaseIncrementalState(for: "one")
+        XCTAssertNil(engine.presentation(for: "x", language: "unknown-lang", nodeID: "one", streaming: true))
         XCTAssertTrue(second === (try render("two")))
         let restarted = try render("one")
         XCTAssertFalse(first === restarted)
@@ -924,15 +941,14 @@ final class RichMarkdownParserTests: XCTestCase {
         XCTAssertFalse(afterWarning === (try render("one")))
     }
 
-    @MainActor
-    func testExplicitResolverPrecedesRegisteredCodeBlockHighlightingPlugin() {
-        let plugin = TestCodePlugin(color: .systemGreen)
-        RichCodeBlockHighlighting.register(plugin)
-        defer { RichCodeBlockHighlighting.unregister() }
-
-        renderCodeBlock(resolver: TestCodeResolver())
-
-        XCTAssertEqual(plugin.callCount, 0)
+    func testExplicitResolverPrecedesConfiguredTheme() throws {
+        let document = makeParser().parse("```swift\nlet value = 42\n```", documentID: "resolver").document
+        let root = RichContentRenderer().render(
+            document: document, constrainedWidth: 320,
+            configuration: .init(codeBlock: .init(theme: .github)), resolver: TestCodeResolver()
+        ).snapshot.root
+        let block = try XCTUnwrap(root.children.first as? RichCodeBlockElement)
+        XCTAssertEqual(block.attributedCode.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? UIColor, .systemPink)
     }
 
     @MainActor
@@ -942,21 +958,6 @@ final class RichMarkdownParserTests: XCTestCase {
         let pasteboard = UIPasteboard.withUniqueName()
         host.codeCopyPasteboard = pasteboard
         return pasteboard
-    }
-
-    private func renderCodeBlock(
-        resolver: (any RichContentPresentationResolving)?
-    ) {
-        let parsed = makeParser().parse(
-            "```swift\nlet value = 42\n```",
-            documentID: "plugin-code"
-        )
-        _ = RichContentRenderer().render(
-            document: parsed.document,
-            constrainedWidth: 320,
-            configuration: .standard,
-            resolver: resolver
-        )
     }
 
     private func makeParser(
@@ -996,38 +997,6 @@ final class RichMarkdownParserTests: XCTestCase {
                 attributedCode: NSAttributedString(
                     string: code,
                     attributes: [.foregroundColor: UIColor.systemPink]
-                )
-            )
-        }
-    }
-
-    private final class TestCodePlugin: RichCodeBlockHighlightingPlugin, @unchecked Sendable {
-        private let color: UIColor
-        private let lock = NSLock()
-        private var storedCallCount = 0
-
-        var callCount: Int {
-            lock.lock()
-            defer { lock.unlock() }
-            return storedCallCount
-        }
-
-        init(color: UIColor) {
-            self.color = color
-        }
-
-        func codeBlockPresentation(
-            for code: String,
-            language: String,
-            nodeID: String
-        ) -> RichCodeBlockPresentation? {
-            lock.lock()
-            storedCallCount += 1
-            lock.unlock()
-            return RichCodeBlockPresentation(
-                attributedCode: NSAttributedString(
-                    string: code,
-                    attributes: [.foregroundColor: color]
                 )
             )
         }
@@ -1097,7 +1066,7 @@ extension RichMarkdownParserTests {
     func testIncrementalLayoutMatchesFullLayoutAfterSuffixChanges() throws {
         let session = RichTextLayoutEngine.IncrementalSession()
         let renderer = RichContentRenderer()
-        let config = RichContentRenderingConfiguration.standard
+        let config = RichTextViewConfiguration.standard
         let parser = makeParser()
         var initial: RichRunBox?
         for (tail, width) in [("~~~swift\nlet x = 1\n~~~", 320), ("- first\n- second", 320),

@@ -27,7 +27,7 @@ public final class RichContentRenderer {
     }
     private let lock = NSRecursiveLock()
     private var entries: [String: Entry] = [:]
-    private var previousConfiguration: RichContentRenderingConfiguration?
+    private var previousConfiguration: RichTextViewConfiguration?
     private var previousTraits: UITraitCollection?
     private var previousStreaming = false
     private var previousWidth: CGFloat?
@@ -55,7 +55,7 @@ public final class RichContentRenderer {
     public func render(
         document: RichContentDocument,
         constrainedWidth: CGFloat,
-        configuration: RichContentRenderingConfiguration,
+        configuration: RichTextViewConfiguration = .standard,
         resolver: (any RichContentPresentationResolving)? = nil,
         streaming: Bool = false
     ) -> RichContentRenderResult {
@@ -138,7 +138,7 @@ public final class RichContentRenderer {
             return nil
         }
         let builderKey = builder.erasedInputs
-        // Code highlighting reads a globally replaceable plugin, outside these inputs.
+        // A code block needs the exact source bytes, even for canonically equivalent strings.
         let cacheable = children.count == node.children.count && node.type != .codeBlock && context.configuration.textForegroundColorResolver == nil
             && context.configuration.leadingElements.isEmpty
         visited.insert(node.id)

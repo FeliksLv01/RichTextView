@@ -1607,20 +1607,7 @@ final class RichSelectionTests: XCTestCase {
 
         // Configuration change
         let altFont = UIFont.systemFont(ofSize: 20)
-        let altConfig = RichContentRenderingConfiguration(
-            font: altFont,
-            lineHeight: altFont.lineHeight,
-            textColor: .label,
-            secondaryTextColor: .secondaryLabel,
-            linkColor: .link,
-            currentMentionTextColor: .label,
-            currentMentionBackgroundColor: .tertiarySystemFill,
-            contrastBackgroundColor: .secondarySystemBackground,
-            blockQuoteColor: .separator,
-            codeBackgroundColor: .secondarySystemBackground,
-            highlightTextColor: .label,
-            highlightBackgroundColor: .systemYellow
-        )
+        let altConfig = RichTextView.Configuration(font: altFont)
         view.setContent(RichContentDocument(id: "doc", children: [.paragraph(id: "p", text: "abd", style: RichTextStyle(bold: true))]),
                         configuration: altConfig,
                         resolver: resolver1)

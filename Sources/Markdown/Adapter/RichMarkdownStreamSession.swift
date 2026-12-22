@@ -17,7 +17,8 @@ public struct RichMarkdownStreamOptions {
     public var imageSize: CGSize
     public var previews: RichMarkdownPreviews
     public var markdownOptions: MarkdownOptions
-    public var renderingConfiguration: RichContentRenderingConfiguration
+    /// Overrides the view's configuration for this session.
+    public var configuration: RichTextViewConfiguration?
     public var resolver: (any RichContentPresentationResolving)?
     public var registry: RichContentElementBuilderRegistry?
     public var pacing: Pacing
@@ -28,7 +29,7 @@ public struct RichMarkdownStreamOptions {
         documentID: String = UUID().uuidString,
         imageSize: CGSize = RichMarkdownParser.defaultImageSize,
         previews: RichMarkdownPreviews = .all,
-        renderingConfiguration: RichContentRenderingConfiguration = .standard,
+        configuration: RichTextViewConfiguration? = nil,
         resolver: (any RichContentPresentationResolving)? = nil,
         registry: RichContentElementBuilderRegistry? = nil,
         pacing: Pacing = .immediate,
@@ -39,7 +40,7 @@ public struct RichMarkdownStreamOptions {
         self.imageSize = imageSize
         self.previews = previews
         self.markdownOptions = markdownOptions
-        self.renderingConfiguration = renderingConfiguration
+        self.configuration = configuration
         self.resolver = resolver
         self.registry = registry
         self.pacing = pacing
@@ -83,7 +84,7 @@ public final class RichMarkdownStreamSession {
         self.view = view
         self.options = options
         self.onUpdate = onUpdate
-        self.pipeline = Pipeline(options: options)
+        self.pipeline = Pipeline(options: options, configuration: options.configuration ?? view.configuration)
         if options.animatesStreamingChanges { view.animatesStreamingChanges = true }
     }
 
@@ -208,7 +209,7 @@ private actor Pipeline {
     private var writer: RichContentTypewriter?
     private let renderer: RichContentRenderer
     private let engine = RichTextLayoutEngine.IncrementalSession()
-    private let configuration: RichContentRenderingConfiguration
+    private let configuration: RichTextViewConfiguration
     private let resolver: (any RichContentPresentationResolving)?
 
     private struct RenderedState: Equatable {
@@ -223,7 +224,7 @@ private actor Pipeline {
     private var isFinished = false
     private var lastRendered: RenderedState?
 
-    init(options: RichMarkdownStreamOptions) {
+    init(options: RichMarkdownStreamOptions, configuration: RichTextViewConfiguration) {
         stream = RichMarkdownStream(
             documentID: options.documentID,
             imageSize: options.imageSize,
@@ -231,7 +232,7 @@ private actor Pipeline {
             markdownOptions: options.markdownOptions
         )
         renderer = RichContentRenderer(registry: options.registry)
-        configuration = options.renderingConfiguration
+        self.configuration = configuration
         resolver = options.resolver
         if case let .typewriter(ups, maxStep, math) = options.pacing {
             writer = RichContentTypewriter(unitsPerSecond: ups, maximumStep: maxStep, revealsMathSource: math)

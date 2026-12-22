@@ -9,7 +9,7 @@ final class ExampleDetailViewController: UIViewController, UIScrollViewDelegate 
     private let imageLoader = ExampleRemoteImageLoader()
     private let selectionMenuPresenter = ExampleSelectionMenuPresenter()
     private let contentResolver = ExampleContentResolver()
-    private lazy var richTextView = RichTextView(imageLoader: imageLoader)
+    private lazy var richTextView = RichTextView(imageLoader: imageLoader, configuration: ExampleCase.configuration)
     private lazy var markdownTypewriter = ExampleMarkdownTypewriter(
         source: example == .math ? ExampleCase.mathMarkdown : nil,
         live: example == .liveMarkdown,
@@ -107,18 +107,9 @@ final class ExampleDetailViewController: UIViewController, UIScrollViewDelegate 
             if example == .longDocument {
                 prepareLongDocument(width: contentWidth)
             } else if example.isTypewriter, let streamingDocument {
-                example.apply(
-                    document: streamingDocument,
-                    to: richTextView,
-                    constrainedWidth: contentWidth,
-                    resolver: contentResolver
-                )
+                richTextView.setContent(streamingDocument, resolver: contentResolver)
             } else {
-                example.apply(
-                    to: richTextView,
-                    constrainedWidth: contentWidth,
-                    resolver: contentResolver
-                )
+                example.apply(to: richTextView, resolver: contentResolver)
             }
         }
         let noteHeight = noteLabel.sizeThatFits(
@@ -173,11 +164,7 @@ final class ExampleDetailViewController: UIViewController, UIScrollViewDelegate 
             if renderedWidth > 0 { prepareLongDocument(width: renderedWidth) }
             return
         }
-        example.apply(
-            to: richTextView,
-            constrainedWidth: max(1, renderedWidth),
-            resolver: contentResolver
-        )
+        example.apply(to: richTextView, resolver: contentResolver)
     }
 
     private func configureViews() {

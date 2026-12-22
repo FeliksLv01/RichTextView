@@ -44,28 +44,48 @@ public final class RichHeadingElementBuilder: RichContentElementBuilding {
 public final class RichCodeBlockElementBuilder: RichContentElementBuilding {
     public let inputs = false
     public let nodeType = RichContentNodeType.codeBlock
+    private let lock = NSLock()
+    private var cachedHighlighter: (any RichCodeBlockHighlighter)?
+
     public init() {}
+
+    private func highlighter(for style: RichCodeBlockStyle) -> (any RichCodeBlockHighlighter)? {
+        lock.withLock {
+            guard let theme = style.theme else {
+                cachedHighlighter = nil
+                return nil
+            }
+            if let cachedHighlighter, cachedHighlighter.theme == theme, cachedHighlighter.font == style.font {
+                return cachedHighlighter
+            }
+            let highlighter = theme.makeHighlighter(theme, style.font)
+            cachedHighlighter = highlighter
+            return highlighter
+        }
+    }
+
     public func build(node: RichContentNode, children: [RichElement], context: RichContentRenderContext) -> RichElement? {
         let content = node.content(as: RichCodeBlockContent.self) ?? RichCodeBlockContent()
         let source = node.children.map(\.plainText).joined()
         let code = source.trimmingCharacters(in: .newlines)
         // Exclude the Markdown line terminator before the closing fence, preserving blank lines in the code.
         let copyText = source.last?.isNewline == true ? String(source.dropLast()) : source
+        let style = context.configuration.codeBlock
         let presentation = context.resolver?.codeBlockPresentation(
             for: node,
             content: content,
             code: code,
             context: context
-        ) ?? RichCodeBlockHighlighting.presentation(
+        ) ?? highlighter(for: style)?.presentation(
             for: code,
             language: content.language,
             nodeID: node.id,
             streaming: context.streaming || content.isStreaming
         )
-        let overflowBehavior = context.configuration.codeBlockOverflowBehavior
+        let overflowBehavior = style.overflowBehavior
         let attributedCode = normalizedCode(
             presentation?.attributedCode ?? NSAttributedString(string: code),
-            configuration: context.configuration,
+            style: style,
             lineBreakMode: overflowBehavior == .wrapAndCollapse ? .byCharWrapping : .byClipping
         )
         return RichCodeBlockElement(
@@ -77,20 +97,20 @@ public final class RichCodeBlockElementBuilder: RichContentElementBuilding {
             content: content,
             action: node.action,
             presentation: presentation,
-            configuration: context.configuration
+            style: style
         )
     }
 
     private func normalizedCode(
         _ attributedCode: NSAttributedString,
-        configuration: RichContentRenderingConfiguration,
+        style: RichCodeBlockStyle,
         lineBreakMode: NSLineBreakMode
     ) -> NSAttributedString {
         let text = NSMutableAttributedString(attributedString: attributedCode)
         let range = NSRange(location: 0, length: text.length)
         let defaults: [NSAttributedString.Key: Any] = [
-            .font: UIFont.monospacedSystemFont(ofSize: 14, weight: .regular),
-            .foregroundColor: configuration.codeBlockTextColor,
+            .font: style.font,
+            .foregroundColor: style.textColor,
             .paragraphStyle: codeParagraphStyle(lineBreakMode: lineBreakMode)
         ]
         for (key, value) in defaults {
@@ -112,7 +132,6 @@ public final class RichCodeBlockElementBuilder: RichContentElementBuilding {
     private func codeParagraphStyle(lineBreakMode: NSLineBreakMode) -> NSMutableParagraphStyle {
         let style = NSMutableParagraphStyle()
         style.minimumLineHeight = 22
-        style.maximumLineHeight = 22
         style.lineBreakMode = lineBreakMode
         return style
     }

@@ -10,7 +10,7 @@ public extension RichTextView {
         _ markdown: String,
         documentID: String = "markdown",
         imageSize: CGSize = RichMarkdownParser.defaultImageSize,
-        configuration: RichContentRenderingConfiguration = .standard,
+        configuration: RichTextViewConfiguration? = nil,
         resolver: (any RichContentPresentationResolving)? = nil,
         registry: RichContentElementBuilderRegistry? = nil,
         markdownOptions: MarkdownOptions = .standard
@@ -41,7 +41,7 @@ public extension RichTextView {
         paced: Bool,
         documentID: String = UUID().uuidString,
         imageSize: CGSize = RichMarkdownParser.defaultImageSize,
-        configuration: RichContentRenderingConfiguration = .standard,
+        configuration: RichTextViewConfiguration? = nil,
         resolver: (any RichContentPresentationResolving)? = nil,
         registry: RichContentElementBuilderRegistry? = nil,
         onUpdate: ((RichMarkdownStreamUpdate) -> Void)? = nil,
@@ -52,7 +52,7 @@ public extension RichTextView {
             options: RichMarkdownStreamOptions(
                 documentID: documentID,
                 imageSize: imageSize,
-                renderingConfiguration: configuration,
+                configuration: configuration,
                 resolver: resolver,
                 registry: registry,
                 pacing: paced ? .typewriter() : .immediate,

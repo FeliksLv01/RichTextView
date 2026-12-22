@@ -15,8 +15,10 @@ A UIKit rich-text renderer built on CoreText for Markdown, AI streaming response
 Add `RichTextView` via Swift Package Manager (iOS 15+, Swift 6.2+ toolchain):
 
 ```swift
-.package(url: "https://github.com/FeliksLv01/RichTextView.git", .upToNextMinor(from: "0.4.1"))
+.package(url: "https://github.com/FeliksLv01/RichTextView.git", .upToNextMinor(from: "0.4.2"))
 ```
+
+**Upgrading from 0.4.1?** Version 0.4.2 removes global registration and the flat configuration API. [See the migration guide](#migrating-from-041) before updating.
 
 Link only the products you need:
 
@@ -26,32 +28,6 @@ Link only the products you need:
 | `RichTextViewMarkdown` | Markdown parsing, `setMarkdown(_:)`, and streaming sessions (via [MarkdownSyntax](https://github.com/FeliksLv01/MarkdownSyntax)) |
 | `RichTextViewHighlighting` | Highlights fenced code with [SyntaxHighlightKit](https://github.com/FeliksLv01/SyntaxHighlightKit) |
 | `RichTextViewMath` | Optional iosMath LaTeX typesetting |
-
-If you link `RichTextViewHighlighting` or `RichTextViewMath`, register them once at app launch (otherwise code blocks render as plain text and formulas show their LaTeX source):
-
-```swift
-import RichTextView
-import RichTextViewHighlighting
-import RichTextViewMath
-
-// In application(_:didFinishLaunchingWithOptions:)
-RichCodeBlockHighlighting.useBuiltIn(theme: .github) // .github, .xcode, .monokai, .dracula
-RichLatexElementBuilder.useBuiltIn()
-```
-
----
-
-### Code highlighting in 0.4.x
-
-The optional highlighting product now uses [SyntaxHighlightKit](https://github.com/FeliksLv01/SyntaxHighlightKit) for native Swift rendering. Existing registration calls, presets and theme names from 0.3.1 continue to work. No JavaScript runtime is needed for highlighting.
-
-The example uses the GitHub theme. Pick a preset or use one of the 249 palette names. To follow an appearance change, register the new theme and render again.
-
-```swift
-RichCodeBlockHighlighting.useBuiltIn(theme: .init(name: "github-dark"))
-```
-
-Use a language identifier or alias on code fences. Missing labels, unknown languages and unavailable themes fall back to plain text. During Markdown streaming, the plugin reuses an unchanged prefix for supported languages. It starts a new session after edits or language changes and uses a full render for the final snapshot. The renderer controls padding and corner radius through `RichContentRenderingConfiguration`.
 
 ## Quick Start
 
@@ -71,7 +47,35 @@ Supports **bold**, `inline code`, [links](https://github.com/FeliksLv01/RichText
 
 `RichTextView` lays out automatically for its width and re-renders when its bounds change.
 
-### 2. Stream Markdown (AI Chat / Typewriter)
+### 2. Configure a view
+
+RichTextView 0.4.2 uses a value-type configuration. Set only the properties you need. The highlighting and math imports are optional.
+
+```swift
+import RichTextView
+import RichTextViewMarkdown
+import RichTextViewHighlighting
+import RichTextViewMath
+
+var config = RichTextView.Configuration()
+config.codeBlock.theme = .github
+config.codeBlock.font = .monospacedSystemFont(ofSize: 16, weight: .medium)
+config.math = .iosMath
+
+let view = RichTextView(configuration: config)
+view.setMarkdown("```swift\nlet answer = 42\n```")
+```
+
+Each view gets its own copy. Use `view.configuration` to refresh a displayed document in place.
+
+```swift
+view.configuration.codeBlock.theme = .init(name: "github-dark")
+view.configuration.inlineCode.font = .systemFont(ofSize: 15)
+```
+
+A configuration passed to `setContent` or `setMarkdown` overrides the view style for that document. Streams capture the view style at creation unless you supply `RichMarkdownStreamOptions(configuration:)`.
+
+### 3. Stream Markdown (AI Chat / Typewriter)
 
 Retain a `RichMarkdownStreamSession` per message and feed only newly arrived chunks. It handles incremental parsing, partial syntax previews (unfinished links, images, emphasis, code fences, tables, and formulas), background layout, and smooth updates automatically:
 
@@ -93,7 +97,7 @@ session.finish()
 
 If the container width changes (for example on rotation) or the view starts with a zero frame, call `session.updateLayout()` in `viewDidLayoutSubviews()`. Call `session.cancel()` when discarding the message.
 
-### 3. Plain Text, Attributed Text, or Structured Node Trees
+### 4. Plain Text, Attributed Text, or Structured Node Trees
 
 Markdown is just one input adapter. You can also feed `String`, `NSAttributedString`, or a typed `RichContentDocument` directly:
 
@@ -130,12 +134,14 @@ Long-press selects content across text, code blocks, tables (copies tab-separate
 
 ### Code Blocks & Tables
 
-- **Code blocks** wrap and collapse after 15 lines by default, with a language header and built-in Copy action. Set `configuration.codeBlockOverflowBehavior = .horizontalScroll` to scroll horizontally instead.
-- **Tables** render as horizontally scrollable attachments whose cells support inline formatting, links, and selection. Customize via `RichContentRenderingConfiguration.tableStyle`.
+- **Code blocks** wrap and collapse after 15 lines by default, with a language header and built-in Copy action. Use `view.configuration.codeBlock.overflowBehavior = .horizontalScroll` for horizontal scrolling.
+- **Highlighting** uses the 14 pt system monospaced font by default. Set `view.configuration.codeBlock.font` for both highlighted and plain code. Inline code uses `view.configuration.inlineCode.font`.
+- **Themes** include `.github`, `.xcode`, `.monokai` and `.dracula`. Select any of the 249 bundled palettes by name with `view.configuration.codeBlock.theme = .init(name: "github-dark")`. Missing language labels, unknown languages and unavailable themes fall back to plain text. Streaming reuses matching source prefixes and finishes with a full snapshot.
+- **Tables** render as horizontally scrollable attachments whose cells support inline formatting, links, and selection. Customize via `view.configuration.tableStyle`.
 
 ### LaTeX Formulas
 
-With `RichTextViewMath` registered, inline `\(…\)` and display `$$…$$` / `\[…\]` formulas render natively in CoreText (no `UILabel` per formula). During streaming, incomplete invalid formulas stay hidden until valid; final invalid input falls back to readable LaTeX source.
+With `view.configuration.math = .iosMath`, inline `\(…\)` and display `$$…$$` / `\[…\]` formulas render natively in CoreText (no `UILabel` per formula). During streaming, incomplete invalid formulas stay hidden until valid; final invalid input falls back to readable LaTeX source.
 
 ---
 
@@ -199,10 +205,15 @@ The [Example](Example) app demonstrates every integration style (`String`, attri
 
 ---
 
+## Migrating from 0.4.1
+
+Create a `RichTextView.Configuration` and pass it to `RichTextView(configuration:)`. Remove the app delegate calls that registered the highlighter and math renderer. Set `config.codeBlock.theme` and `config.math` on the configuration instead. Move code style settings under `config.codeBlock` and `config.inlineCode`. For a stream-specific override, use `RichMarkdownStreamOptions(configuration:)`.
+
+To customize code rendering, supply a `RichContentPresentationResolving` instance to the view or stream. Its code block presentation takes precedence over the theme.
+
 ## Migrating from 0.2.0
 
 - **SwiftPM only**: CocoaPods support ended in 0.3.0. Switch to SwiftPM and link the products you need (`RichTextView`, `RichTextViewMarkdown`, `RichTextViewHighlighting`, `RichTextViewMath`).
-- **Explicit plugin registration**: Call `RichCodeBlockHighlighting.useBuiltIn(theme:)` and `RichLatexElementBuilder.useBuiltIn()` at app launch if you use highlighting or LaTeX.
 - **Closed `RichElement`**: `RichElement` is no longer open for external subclassing; use custom node builders returning supported elements or an attachment provider.
 - **Markdown converters**: Custom converters now declare `RichMarkdownNode.Kind` and receive `RichMarkdownNode` (backed by `MarkdownSyntax 0.2.0`, which requires double tildes `~~` for strikethrough).
 

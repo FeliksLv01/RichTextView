@@ -1,25 +1,14 @@
-/// A built-in SyntaxHighlightKit palette, identified by its original theme name.
-public struct RichCodeHighlightTheme: Hashable, Sendable {
-    let name: String
+import RichTextView
 
-    public init(name: String) {
-        self.name = name
+public extension RichCodeBlockStyle.Theme {
+    init(name: String) {
+        self.init(name: name) { theme, font in
+            RichSyntaxHighlighter(theme: theme, font: font)
+        }
     }
 
-    public static var `default`: Self { .github }
-    public static let github = Self.preset(.github)
-    public static let xcode = Self.preset(.xcode)
-    public static let monokai = Self.preset(.monokai)
-    public static let dracula = Self.preset(.dracula)
-
-    public static func preset(_ preset: RichCodeHighlightThemePreset) -> Self {
-        Self(name: preset.rawValue)
-    }
-}
-
-public enum RichCodeHighlightThemePreset: String, CaseIterable, Sendable {
-    case github
-    case xcode
-    case monokai
-    case dracula
+    static let github = Self(name: "github")
+    static let xcode = Self(name: "xcode")
+    static let monokai = Self(name: "monokai")
+    static let dracula = Self(name: "dracula")
 }

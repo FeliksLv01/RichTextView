@@ -25,7 +25,7 @@ final class RichCodeBlockElement: RichElement, @unchecked Sendable {
         content: RichCodeBlockContent,
         action: RichAction?,
         presentation: RichCodeBlockPresentation?,
-        configuration: RichContentRenderingConfiguration
+        style: RichCodeBlockStyle
     ) {
         self.textID = textID
         self.code = code
@@ -33,11 +33,11 @@ final class RichCodeBlockElement: RichElement, @unchecked Sendable {
         self.attributedCode = NSAttributedString(attributedString: attributedCode)
         language = content.language
         isStreaming = content.isStreaming
-        overflowBehavior = configuration.codeBlockOverflowBehavior
-        insets = presentation?.contentInsets ?? configuration.codeBlockInsets
-        backgroundColor = presentation?.backgroundColor ?? configuration.codeBlockBackgroundColor
-        textColor = configuration.codeBlockTextColor
-        cornerRadius = presentation?.cornerRadius ?? configuration.codeBlockCornerRadius
+        overflowBehavior = style.overflowBehavior
+        insets = presentation?.contentInsets ?? style.insets
+        backgroundColor = presentation?.backgroundColor ?? style.backgroundColor
+        textColor = style.textColor
+        cornerRadius = presentation?.cornerRadius ?? style.cornerRadius
         self.action = action
         copyAction = action ?? RichAction(.copyCode(nodeID: id))
         super.init(id: id, display: .block)
