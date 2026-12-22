@@ -2,12 +2,12 @@
 
 ## SyntaxHighlightKit
 
-RichTextViewHighlighting uses [SyntaxHighlightKit 0.1.0](https://github.com/FeliksLv01/SyntaxHighlightKit/tree/0.1.0)
-under the [BSD 3-Clause license](https://github.com/FeliksLv01/SyntaxHighlightKit/blob/0.1.0/LICENSE).
-See its [third-party notices](https://github.com/FeliksLv01/SyntaxHighlightKit/blob/0.1.0/THIRD_PARTY.md),
-[copyright notice](https://github.com/FeliksLv01/SyntaxHighlightKit/blob/0.1.0/NOTICE.txt)
-and [theme credits and licenses](https://github.com/FeliksLv01/SyntaxHighlightKit/blob/0.1.0/THEME_NOTICES.md)
-for the bundled grammar and palette data.
+RichTextViewHighlighting depends on [SyntaxHighlightKit 0.1.1](https://github.com/FeliksLv01/SyntaxHighlightKit/tree/0.1.1)
+or a later 0.1.x release. SyntaxHighlightKit’s original code is licensed under [MIT](https://github.com/FeliksLv01/SyntaxHighlightKit/blob/0.1.1/LICENSE).
+The bundled highlight.js grammars retain the [BSD 3-Clause license](https://github.com/FeliksLv01/SyntaxHighlightKit/blob/0.1.1/ThirdPartyLicenses/highlight.js.txt).
+See the [third-party notices](https://github.com/FeliksLv01/SyntaxHighlightKit/blob/0.1.1/THIRD_PARTY.md),
+[copyright notice](https://github.com/FeliksLv01/SyntaxHighlightKit/blob/0.1.1/NOTICE.txt)
+and [theme credits and licenses](https://github.com/FeliksLv01/SyntaxHighlightKit/blob/0.1.1/THEME_NOTICES.md).
 
 ## iosMath
 

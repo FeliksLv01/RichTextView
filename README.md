@@ -15,7 +15,7 @@ A UIKit rich-text renderer built on CoreText for Markdown, AI streaming response
 Add `RichTextView` via Swift Package Manager (iOS 15+, Swift 6.2+ toolchain):
 
 ```swift
-.package(url: "https://github.com/FeliksLv01/RichTextView.git", .upToNextMinor(from: "0.4.0"))
+.package(url: "https://github.com/FeliksLv01/RichTextView.git", .upToNextMinor(from: "0.4.1"))
 ```
 
 Link only the products you need:
@@ -41,9 +41,9 @@ RichLatexElementBuilder.useBuiltIn()
 
 ---
 
-### Code highlighting in 0.4.0
+### Code highlighting in 0.4.x
 
-The optional highlighting product now uses [SyntaxHighlightKit 0.1.0](https://github.com/FeliksLv01/SyntaxHighlightKit/tree/0.1.0) for native Swift rendering. Existing registration calls, presets and theme names from 0.3.1 continue to work. No JavaScript runtime is needed for highlighting.
+The optional highlighting product now uses [SyntaxHighlightKit](https://github.com/FeliksLv01/SyntaxHighlightKit) for native Swift rendering. Existing registration calls, presets and theme names from 0.3.1 continue to work. No JavaScript runtime is needed for highlighting.
 
 The example uses the GitHub theme. Pick a preset or use one of the 249 palette names. To follow an appearance change, register the new theme and render again.
 
@@ -205,3 +205,7 @@ The [Example](Example) app demonstrates every integration style (`String`, attri
 - **Explicit plugin registration**: Call `RichCodeBlockHighlighting.useBuiltIn(theme:)` and `RichLatexElementBuilder.useBuiltIn()` at app launch if you use highlighting or LaTeX.
 - **Closed `RichElement`**: `RichElement` is no longer open for external subclassing; use custom node builders returning supported elements or an attachment provider.
 - **Markdown converters**: Custom converters now declare `RichMarkdownNode.Kind` and receive `RichMarkdownNode` (backed by `MarkdownSyntax 0.2.0`, which requires double tildes `~~` for strikethrough).
+
+## License
+
+Starting with 0.4.1, RichTextView’s original code is available under the [MIT License](LICENSE). Dependencies and bundled resources retain their own licenses. See [third-party notices](THIRD_PARTY_NOTICES.md).
