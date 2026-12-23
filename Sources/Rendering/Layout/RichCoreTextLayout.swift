@@ -160,12 +160,16 @@ final class RichCoreTextLayout: @unchecked Sendable {
     ) {
         guard !isCancelled() else { return }
         context.saveGState()
+        defer { context.restoreGState() }
         context.textMatrix = .identity
         context.translateBy(x: origin.x, y: canvasHeight - origin.y - size.height)
         context.clip(to: CGRect(origin: .zero, size: size))
         let clip = context.boundingBoxOfClipPath
         let visibleRect = CGRect(x: clip.minX, y: size.height - clip.maxY, width: clip.width, height: clip.height)
-        let visibleLines = zip(lines, linesForCurrentThread()).filter { $0.0.frame.intersects(visibleRect) }
+        let visibleIndices = lines.indices.filter { lines[$0].frame.intersects(visibleRect) }
+        guard !visibleIndices.isEmpty else { return }
+        let ctLines = linesForCurrentThread()
+        let visibleLines = visibleIndices.map { (lines[$0], ctLines[$0]) }
         drawRunBackgrounds(in: context, lines: visibleLines, isCancelled: isCancelled)
         for (line, ctLine) in visibleLines {
             guard !isCancelled() else { break }
@@ -175,7 +179,6 @@ final class RichCoreTextLayout: @unchecked Sendable {
         drawLatex(in: context, lines: visibleLines, isCancelled: isCancelled)
         drawInlineTextBadges(in: context, lines: visibleLines, isCancelled: isCancelled)
         drawInlineImages(in: context, lines: visibleLines, imageResolver: imageResolver, isCancelled: isCancelled)
-        context.restoreGState()
     }
 
     func characterRange(at point: CGPoint) -> NSRange? {
@@ -270,7 +273,12 @@ final class RichCoreTextLayout: @unchecked Sendable {
     }
 
     func selectionRects(for range: NSRange) -> [CGRect] {
-        zip(lines, linesForCurrentThread()).compactMap { line, ctLine in
+        let matchingIndices = lines.indices.filter { NSIntersectionRange(range, lines[$0].range).length > 0 }
+        guard !matchingIndices.isEmpty else { return [] }
+        let ctLines = linesForCurrentThread()
+        return matchingIndices.compactMap { index in
+            let line = lines[index]
+            let ctLine = ctLines[index]
             let intersection = NSIntersectionRange(range, line.range)
             guard intersection.length > 0 else { return nil }
             let start = CGFloat(CTLineGetOffsetForStringIndex(
@@ -294,8 +302,13 @@ final class RichCoreTextLayout: @unchecked Sendable {
 
     /// A logical range can occupy disjoint visual runs in bidirectional or truncated text.
     func interactiveRects(for range: NSRange) -> [CGRect] {
+        let matchingIndices = lines.indices.filter { NSIntersectionRange(lines[$0].range, range).length > 0 }
+        guard !matchingIndices.isEmpty else { return [] }
+        let ctLines = linesForCurrentThread()
         var rects: [CGRect] = []
-        for (line, ctLine) in zip(lines, linesForCurrentThread()) where NSIntersectionRange(line.range, range).length > 0 {
+        for index in matchingIndices {
+            let line = lines[index]
+            let ctLine = ctLines[index]
             let runs = CTLineGetGlyphRuns(ctLine) as? [CTRun] ?? []
             let spans = runs.compactMap { run -> CGRect? in
                 let attributes = CTRunGetAttributes(run) as NSDictionary
@@ -342,7 +355,12 @@ final class RichCoreTextLayout: @unchecked Sendable {
     }
 
     func inlineRunRect(at location: Int) -> CGRect? {
-        for (line, ctLine) in zip(lines, linesForCurrentThread()) where NSLocationInRange(location, line.range) {
+        let matchingIndices = lines.indices.filter { NSLocationInRange(location, lines[$0].range) }
+        guard !matchingIndices.isEmpty else { return nil }
+        let ctLines = linesForCurrentThread()
+        for index in matchingIndices {
+            let line = lines[index]
+            let ctLine = ctLines[index]
             let runs = CTLineGetGlyphRuns(ctLine) as? [CTRun] ?? []
             for run in runs {
                 let runRange = CTRunGetStringRange(run)

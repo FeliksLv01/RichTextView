@@ -147,8 +147,17 @@ configuration before reusing an element. Changes to those inputs can invalidate
 reuse. Math measurement uses a bounded cache. The view guards asynchronous
 layout results with a generation, and the drawing layer rejects obsolete
 display work. Small views replace their bitmap atomically. Large views use
-Core Animation tiles and redraw the changed region on demand. Message lifecycle, stream-part
-merging, and typewriter pacing remain application concerns.
+Core Animation tiles by default. For a scrollable document,
+pass the viewport in view coordinates to `updateVisibleRect(_:)` as scrolling
+and layout change. The renderer draws 512-point square tiles on a serial
+background queue, prioritizes visible tiles, prefetches half a viewport
+and keeps up to one extra viewport on each side, rounded to tile boundaries.
+Horizontal code blocks track both their own scroll position and the enclosing
+scroll view automatically. Pass `.null` for a fully offscreen document to
+release its viewport tiles. A temporary zero size leaves the current tiles in
+place. Pass `nil` to restore automatic Core Animation tiling.
+Message lifecycle, stream-part merging, and typewriter pacing remain
+application concerns.
 
 For append-only input, keep one `RichMarkdownStream` per document. It uses
 the standard converters and maps MarkdownSyntax block offsets to root child

@@ -53,6 +53,7 @@ final class RichCodeBlockHeaderView: UIView {
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .secondarySystemBackground
+        layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
         addSubview(languageLabel)
         addSubview(copyControl)
         addSubview(dividerView)
@@ -63,7 +64,8 @@ final class RichCodeBlockHeaderView: UIView {
         fatalError("init(coder:) has not been implemented")
     }
 
-    func apply(language: String) {
+    func apply(language: String, cornerRadius: CGFloat) {
+        layer.cornerRadius = max(0, cornerRadius)
         languageLabel.text = language.prefix(1).uppercased() + language.dropFirst()
     }
 
@@ -79,11 +81,19 @@ final class RichCodeBlockHeaderView: UIView {
 
 @MainActor
 final class RichCodeBlockView: UIView {
+    private struct WeakView {
+        weak var view: UIView?
+    }
+
     private let headerView = RichCodeBlockHeaderView()
     private let codeScrollView = UIScrollView()
     private let codeTextView = RichTextView()
+    private var viewportObservations: [NSKeyValueObservation] = []
+    private var clippingAncestors: [WeakView] = []
     private var headerHeight: CGFloat = 0
     private var contentInsets = RichContainerInsets.zero
+    private var needsCodeSizeUpdate = true
+    private var lastScrollViewportSize: CGSize = .zero
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -104,43 +114,128 @@ final class RichCodeBlockView: UIView {
     ) {
         self.backgroundColor = backgroundColor
         self.contentInsets = contentInsets
-        layer.cornerRadius = max(0, cornerRadius)
+        let radius = max(0, cornerRadius)
+        layer.cornerRadius = radius
         let language = language?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        headerView.apply(language: language)
+        headerView.apply(language: language, cornerRadius: radius)
         headerHeight = language.isEmpty ? 0 : RichCodeBlockHeaderView.height
         headerView.isHidden = language.isEmpty
         codeTextView.attributedText = attributedCode
+        needsCodeSizeUpdate = true
         setNeedsLayout()
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
         headerView.frame = CGRect(x: 0, y: 0, width: bounds.width, height: headerHeight)
-        codeScrollView.frame = CGRect(
+        let scrollFrame = CGRect(
             x: contentInsets.left,
             y: headerHeight + contentInsets.top,
             width: max(0, bounds.width - contentInsets.left - contentInsets.right),
             height: max(0, bounds.height - headerHeight - contentInsets.top - contentInsets.bottom)
         )
-        let naturalSize = codeTextView.sizeThatFits(
-            CGSize(width: max(1, codeScrollView.bounds.width), height: 100_000)
-        )
-        let contentSize = CGSize(
-            width: max(codeScrollView.bounds.width, naturalSize.width),
-            height: codeScrollView.bounds.height
-        )
-        codeTextView.frame = CGRect(origin: .zero, size: contentSize)
-        codeScrollView.contentSize = contentSize
+        let scrollSizeChanged = scrollFrame.size != lastScrollViewportSize
+        codeScrollView.frame = scrollFrame
+        if needsCodeSizeUpdate || scrollSizeChanged {
+            needsCodeSizeUpdate = false
+            lastScrollViewportSize = scrollFrame.size
+            let naturalSize = codeTextView.sizeThatFits(
+                CGSize(width: max(1, codeScrollView.bounds.width), height: 100_000)
+            )
+            let contentSize = CGSize(
+                width: max(codeScrollView.bounds.width, naturalSize.width),
+                height: codeScrollView.bounds.height
+            )
+            codeTextView.frame = CGRect(origin: .zero, size: contentSize)
+            codeScrollView.contentSize = contentSize
+        }
+        updateViewportTracking()
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        resetViewportObservations()
+        updateViewportTracking()
+    }
+
+    override func didMoveToSuperview() {
+        super.didMoveToSuperview()
+        resetViewportObservations()
+        updateViewportTracking()
+    }
+
+    private func resetViewportObservations() {
+        viewportObservations.removeAll()
+        clippingAncestors.removeAll()
+    }
+
+    private func updateViewportTracking() {
+        guard RichRenderLayer.needsTiling(codeTextView.bounds.size) else {
+            resetViewportObservations()
+            codeTextView.updateVisibleRect(nil)
+            return
+        }
+        guard let window else {
+            resetViewportObservations()
+            codeTextView.updateVisibleRect(.null)
+            return
+        }
+        if viewportObservations.isEmpty {
+            // Observe only scrollable bounds and movable container frames rather than every intermediate wrapper.
+            var ancestor: UIView? = codeScrollView
+            while let view = ancestor, view !== window {
+                if view.clipsToBounds {
+                    clippingAncestors.append(WeakView(view: view))
+                }
+                if view is UIScrollView {
+                    viewportObservations.append(view.observe(\.bounds, options: [.new]) { [weak self] _, _ in
+                        MainActor.assumeIsolated { self?.updateCodeViewport() }
+                    })
+                }
+                if view === self || view.superview is UIScrollView || view.superview is RichTextView {
+                    viewportObservations.append(view.observe(\.frame, options: [.new]) { [weak self] _, _ in
+                        MainActor.assumeIsolated { self?.updateCodeViewport() }
+                    })
+                }
+                ancestor = view.superview
+            }
+            viewportObservations.append(window.observe(\.bounds, options: [.new]) { [weak self] _, _ in
+                MainActor.assumeIsolated { self?.updateCodeViewport() }
+            })
+        }
+        updateCodeViewport()
+    }
+
+    private func updateCodeViewport() {
+        guard let window else { return }
+        var rect = codeTextView.convert(window.bounds, from: window)
+        guard codeTextView.bounds.intersects(rect) else {
+            codeTextView.updateVisibleRect(.null)
+            return
+        }
+        for entry in clippingAncestors {
+            guard let view = entry.view else { continue }
+            rect = rect.intersection(codeTextView.convert(view.bounds, from: view))
+            if rect.isNull { break }
+        }
+        codeTextView.updateVisibleRect(rect)
     }
 
     func prepareForReuse() {
+        resetViewportObservations()
         codeTextView.prepareForReuse()
+        codeTextView.frame = .zero
+        codeScrollView.contentSize = .zero
         codeScrollView.contentOffset = .zero
+        needsCodeSizeUpdate = true
+        lastScrollViewportSize = .zero
         transform = .identity
     }
 
     private func configure() {
-        clipsToBounds = true
+        // Keep clipsToBounds off the rounded container to avoid a full-block GPU offscreen pass;
+        // rectangular clipping happens on codeScrollView, and headerView masks only its top corners.
+        clipsToBounds = false
         layer.borderWidth = 1
         layer.borderColor = UIColor.separator.cgColor
 

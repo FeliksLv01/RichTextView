@@ -395,8 +395,8 @@ public final class RichTextView: UIView, RichRenderLayerDelegate {
         clearDisplayContents()
     }
 
-    /// Supply the scroll viewport in this view's bounds coordinates to bound bitmap memory for tall documents.
-    /// Pass nil to restore Core Animation's automatic tiling.
+    /// Supply the scroll viewport in this view's bounds coordinates to bound bitmap memory for wide or tall documents.
+    /// Pass `.null` when fully offscreen to release viewport tiles, or nil for Core Animation tiling.
     public func updateVisibleRect(_ rect: CGRect?) {
         renderLayer.updateVisibleRect(rect)
     }

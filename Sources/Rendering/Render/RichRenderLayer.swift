@@ -244,34 +244,177 @@ final class RichTiledLayer: CATiledLayer {
     }
 }
 
+// Pin asynchronous bitmap and tile rendering to one persistent pthread so
+// RichCoreTextLayout's secondary thread slot stays hot across scroll bursts,
+// while letting onscreen work preempt queued prefetch tiles.
+final class RichDisplayWorker: @unchecked Sendable {
+    enum Priority {
+        case visible
+        case prefetch
+    }
+
+    static let shared = RichDisplayWorker(name: "io.github.felikslv01.rich-text-view.display")
+
+    private struct Job {
+        var work: () -> Void
+        var isStillVisible: (() -> Bool)?
+    }
+
+    private final class State: @unchecked Sendable {
+        let condition = NSCondition()
+        var visibleJobs: [Job] = []
+        var visibleHead = 0
+        var prefetchJobs: [Job] = []
+        var prefetchHead = 0
+
+        func dequeueNextLocked() -> (() -> Void)? {
+            while visibleHead < visibleJobs.count {
+                let job = visibleJobs[visibleHead]
+                visibleJobs[visibleHead] = Job(work: {}, isStillVisible: nil)
+                visibleHead += 1
+                compactVisibleIfNeededLocked()
+                if let check = job.isStillVisible, !check() {
+                    prefetchJobs.append(Job(work: job.work, isStillVisible: check))
+                    continue
+                }
+                return job.work
+            }
+            visibleJobs.removeAll(keepingCapacity: true)
+            visibleHead = 0
+            if prefetchHead < prefetchJobs.count {
+                if let promotedIndex = (prefetchHead..<prefetchJobs.count).first(where: {
+                    prefetchJobs[$0].isStillVisible?() == true
+                }) {
+                    let job = prefetchJobs.remove(at: promotedIndex)
+                    compactPrefetchIfNeededLocked()
+                    return job.work
+                }
+                let job = prefetchJobs[prefetchHead]
+                prefetchJobs[prefetchHead] = Job(work: {}, isStillVisible: nil)
+                prefetchHead += 1
+                compactPrefetchIfNeededLocked()
+                return job.work
+            }
+            prefetchJobs.removeAll(keepingCapacity: true)
+            prefetchHead = 0
+            return nil
+        }
+
+        private func compactVisibleIfNeededLocked() {
+            if visibleHead > 64, visibleHead * 2 >= visibleJobs.count {
+                visibleJobs.removeFirst(visibleHead)
+                visibleHead = 0
+            }
+        }
+
+        private func compactPrefetchIfNeededLocked() {
+            if prefetchHead > 64, prefetchHead * 2 >= prefetchJobs.count {
+                prefetchJobs.removeFirst(prefetchHead)
+                prefetchHead = 0
+            }
+        }
+    }
+
+    private let state = State()
+
+    init(name: String) {
+        let state = state
+        let thread = Thread {
+            while true {
+                state.condition.lock()
+                var next = state.dequeueNextLocked()
+                while next == nil {
+                    state.condition.wait()
+                    next = state.dequeueNextLocked()
+                }
+                state.condition.unlock()
+                if let next {
+                    autoreleasepool(invoking: next)
+                }
+            }
+        }
+        thread.name = name
+        thread.qualityOfService = .userInitiated
+        thread.start()
+    }
+
+    func async(
+        priority: Priority = .visible,
+        isStillVisible: (() -> Bool)? = nil,
+        _ job: @escaping () -> Void
+    ) {
+        state.condition.lock()
+        switch priority {
+        case .visible:
+            state.visibleJobs.append(Job(work: job, isStillVisible: isStillVisible))
+        case .prefetch:
+            state.prefetchJobs.append(Job(work: job, isStillVisible: isStillVisible))
+        }
+        state.condition.signal()
+        state.condition.unlock()
+    }
+}
+
 final class RichRenderLayer: CALayer {
     weak var richDisplayDelegate: RichRenderLayerDelegate?
     var suspendsDisplay = false
 
-    private static let tileThreshold: CGFloat = 1_024
-    private static let displayQueue = DispatchQueue(label: "io.github.felikslv01.rich-text-view.display", qos: .userInitiated)
+    static func needsTiling(_ size: CGSize) -> Bool {
+        size.width > 1_024 || size.height > 1_024
+    }
+
+    private static let asyncBitmapAreaThreshold: CGFloat = 320 * 384
+
     private let guardLock = NSLock()
     private var generation: UInt = 0
     // Protected by guardLock together with generation. A fresh ID distinguishes
-    // a re-entering strip from a cancelled draw at the same document offset.
-    private var activeKeepRange: ClosedRange<Int>?
-    private var inFlightStrips: [Int: UUID] = [:]
-    private var awaitsFirstStrip = false
+    // a re-entering tile from a cancelled draw at the same document offset.
+    private var inFlightViewportTiles: [TileIndex: UUID] = [:]
+    private var activeViewport: CGRect = .null
+    private var awaitsFirstViewportTile = false
     private var pendingBitmapTask: RichRenderLayerDisplayTask?
     private var nativeTask: RichRenderLayerDisplayTask?
     private var requestedViewport: CGRect?
     // Main-thread scheduling only. Keep the exact viewport for the next redraw.
-    private struct StripWindow: Equatable {
-        let keep: ClosedRange<Int>?
-        let prefetch: ClosedRange<Int>?
+    private struct TileIndex: Hashable {
+        let column: Int
+        let row: Int
+    }
+
+    private struct TileRange: Equatable {
+        let columns: Range<Int>
+        let rows: Range<Int>
+
+        init(_ rect: CGRect) {
+            guard !rect.isEmpty else {
+                columns = 0..<0
+                rows = 0..<0
+                return
+            }
+            columns = Int(floor(rect.minX / tileEdge))..<Int(ceil(rect.maxX / tileEdge))
+            rows = Int(floor(rect.minY / tileEdge))..<Int(ceil(rect.maxY / tileEdge))
+        }
+
+        func contains(_ index: TileIndex) -> Bool {
+            columns.contains(index.column) && rows.contains(index.row)
+        }
+    }
+
+    private struct TileWindow: Equatable {
+        let keep: TileRange
+        let prefetch: TileRange
         let size: CGSize
         let scale: CGFloat
     }
-    private var scheduledWindow: StripWindow?
-    private weak var stripTask: RichRenderLayerDisplayTask?
-    private var strips: [Int: CALayer] = [:]
-    private var idleStrips: [CALayer] = []
-    private static let stripHeight: CGFloat = 512
+    private var scheduledWindow: TileWindow?
+    private weak var viewportTask: RichRenderLayerDisplayTask?
+    private var viewportTiles: [TileIndex: CALayer] = [:]
+    private var dirtyViewportTiles: Set<TileIndex> = []
+    private var viewportSummary: DisplaySummary?
+    private var lastViewportSize: CGSize = .zero
+    private var lastViewportScale: CGFloat = 0
+    private var idleViewportTiles: [CALayer] = []
+    private static let tileEdge: CGFloat = 512
     private var tiledLayer: RichTiledLayer?
     private var displayedSummary: DisplaySummary?
     private var fadeRegions: [FadeRegion] = []
@@ -285,24 +428,27 @@ final class RichRenderLayer: CALayer {
     override func display() {
         let size = bounds.size
         guard !suspendsDisplay, size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 else { return }
-        let tiled = size.width > Self.tileThreshold || size.height > Self.tileThreshold
+        let tiled = Self.needsTiling(size)
         guard let task = MainActor.assumeIsolated({ richDisplayDelegate?.newRenderDisplayTask(forTiling: tiled) }),
               task.display != nil else { return }
         invalidateDisplay()
         let token = currentGeneration()
         let scale = max(1, contentsScale)
-        if size.height > Self.tileThreshold, let requestedViewport {
-            stripTask = task
-            updateStrips(in: requestedViewport, task: task, redraw: true)
+        if tiled, let requestedViewport {
+            viewportTask = task
+            updateViewportTiles(in: requestedViewport, task: task, redraw: true)
             return
         }
-        stripTask = nil
+        viewportTask = nil
         if tiled {
             displayTiled(task, size: size, scale: scale, token: token)
             return
         }
 
-        if !task.requiresAtomicBitmap && !task.animatesStreamingChanges {
+        let drawnWidth = task.layout.map { min(size.width, $0.contentSize.width) } ?? size.width
+        let drawnHeight = task.layout.map { min(size.height, $0.contentSize.height) } ?? size.height
+        let exceedsSyncArea = drawnWidth * drawnHeight > Self.asyncBitmapAreaThreshold
+        if !exceedsSyncArea && !task.requiresAtomicBitmap && !task.animatesStreamingChanges {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             nativeTask = task
@@ -310,7 +456,7 @@ final class RichRenderLayer: CALayer {
             nativeTask = nil
             tiledLayer?.removeFromSuperlayer()
             tiledLayer = nil
-            removeStrips()
+            removeViewportTiles()
             clearStreamingMask()
             displayedSummary = nil
             fadeRegions.removeAll()
@@ -331,7 +477,7 @@ final class RichRenderLayer: CALayer {
             guard let image else { return }
             CATransaction.begin()
             CATransaction.setDisableActions(true)
-            self.removeStrips()
+            self.removeViewportTiles()
             self.contents = image
             self.tiledLayer?.removeFromSuperlayer()
             self.tiledLayer = nil
@@ -340,7 +486,7 @@ final class RichRenderLayer: CALayer {
             CATransaction.commit()
             task.didDisplay?()
         }
-        Self.displayQueue.async {
+        RichDisplayWorker.shared.async {
             let image = render()
             DispatchQueue.main.async { install(image) }
         }
@@ -356,78 +502,120 @@ final class RichRenderLayer: CALayer {
     }
 
     func updateVisibleRect(_ rect: CGRect?) {
-        if let rect {
-            // UIKit can report empty geometry while changing windows or rotating.
-            guard !rect.isNull, !rect.isInfinite, !rect.isEmpty,
+        if let rect, !rect.isNull {
+            // A disjoint intersection is offscreen. Ignore transient zero sizes during rotation.
+            guard !rect.isInfinite, !rect.isEmpty,
                   rect.minX.isFinite, rect.maxX.isFinite, rect.minY.isFinite, rect.maxY.isFinite else { return }
         }
         guard requestedViewport != rect else { return }
         let changedMode = (requestedViewport == nil) != (rect == nil)
         requestedViewport = rect
-        guard bounds.height > Self.tileThreshold, !suspendsDisplay else { return }
+        guard Self.needsTiling(bounds.size), !suspendsDisplay else { return }
         if changedMode { setNeedsDisplay() }
-        else if let rect, let task = stripTask {
-            updateStrips(in: rect, task: task, redraw: false)
+        else if let rect, let task = viewportTask {
+            updateViewportTiles(in: rect, task: task, redraw: false)
         }
     }
 
-    private func updateStrips(in rect: CGRect, task: RichRenderLayerDisplayTask, redraw: Bool) {
+    private func updateViewportTiles(in rect: CGRect, task: RichRenderLayerDisplayTask, redraw: Bool) {
         guard task.display != nil else { return }
         let size = bounds.size
         let documentBounds = CGRect(origin: .zero, size: size)
-        let keep = documentBounds.intersection(rect.insetBy(dx: 0, dy: -rect.height))
-        let keepRange = Self.stripRange(in: keep)
-        let prefetch = documentBounds.intersection(rect.insetBy(dx: 0, dy: -0.5 * rect.height))
+        let keep = rect.isNull ? CGRect.null : rect.insetBy(dx: -rect.width, dy: -rect.height)
+        let prefetch = rect.isNull ? CGRect.null : rect.insetBy(dx: -0.5 * rect.width, dy: -0.5 * rect.height)
         let scale = max(1, contentsScale)
-        let window = StripWindow(keep: keepRange, prefetch: Self.stripRange(in: prefetch), size: size, scale: scale)
+        let window = TileWindow(
+            keep: TileRange(documentBounds.intersection(keep)),
+            prefetch: TileRange(documentBounds.intersection(prefetch)),
+            size: size,
+            scale: scale
+        )
         guard redraw || window != scheduledWindow else { return }
         scheduledWindow = window
+        if redraw {
+            let nextSummary = DisplaySummary(task, reusing: viewportSummary)
+            let dirtyStartY: CGFloat
+            if let previous = viewportSummary, let next = nextSummary,
+               lastViewportSize.width == size.width, lastViewportScale == scale {
+                let prefix = next.unchangedPrefixHeight(comparedTo: previous)
+                dirtyStartY = max(0, min(prefix, min(lastViewportSize.height, size.height)))
+            } else {
+                dirtyStartY = 0
+            }
+            viewportSummary = nextSummary
+            lastViewportSize = size
+            lastViewportScale = scale
+            for (index, tile) in viewportTiles where window.keep.contains(index) {
+                let frame = tileFrame(index, size: size)
+                if tile.frame != frame || tile.contentsScale != scale || frame.maxY > dirtyStartY {
+                    dirtyViewportTiles.insert(index)
+                }
+            }
+        }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
 
-        for (index, strip) in strips where keepRange?.contains(index) != true {
-            strip.contents = nil
-            strip.removeFromSuperlayer()
-            strips.removeValue(forKey: index)
-            if idleStrips.count < 6 { idleStrips.append(strip) }
+        for (index, tile) in viewportTiles
+        where !window.keep.contains(index) || (!window.prefetch.contains(index) && dirtyViewportTiles.contains(index)) {
+            tile.contents = nil
+            tile.removeFromSuperlayer()
+            viewportTiles.removeValue(forKey: index)
+            dirtyViewportTiles.remove(index)
+            if idleViewportTiles.count < 6 { idleViewportTiles.append(tile) }
         }
-        var required = redraw ? Set(strips.keys) : Set<Int>()
-        if let range = window.prefetch {
-            required.formUnion(range.filter { redraw || strips[$0] == nil })
+        var required = Set<TileIndex>()
+        for row in window.prefetch.rows {
+            for column in window.prefetch.columns {
+                let index = TileIndex(column: column, row: row)
+                if viewportTiles[index] == nil || dirtyViewportTiles.contains(index) {
+                    required.insert(index)
+                }
+            }
         }
-        if redraw { awaitsFirstStrip = true }
+        if redraw { awaitsFirstViewportTile = true }
         guardLock.lock()
-        activeKeepRange = keepRange
-        inFlightStrips = inFlightStrips.filter { keepRange?.contains($0.key) == true }
+        activeViewport = rect
+        inFlightViewportTiles = inFlightViewportTiles.filter { window.keep.contains($0.key) }
         let token = generation
-        let missing = required.filter { inFlightStrips[$0] == nil }.sorted {
-            let lhs = stripFrame($0, size: size)
-            let rhs = stripFrame($1, size: size)
+        let missing = required.filter { inFlightViewportTiles[$0] == nil }.sorted {
+            let lhs = tileFrame($0, size: size)
+            let rhs = tileFrame($1, size: size)
             let lhsVisible = !lhs.intersection(rect).isEmpty
             let rhsVisible = !rhs.intersection(rect).isEmpty
             if lhsVisible != rhsVisible { return lhsVisible }
-            return abs(lhs.midY - rect.midY) < abs(rhs.midY - rect.midY)
+            return hypot(lhs.midX - rect.midX, lhs.midY - rect.midY)
+                < hypot(rhs.midX - rect.midX, rhs.midY - rect.midY)
         }
-        let requests = missing.map { index in
+        let requests = missing.map { index -> (TileIndex, UUID, Bool) in
             let id = UUID()
-            inFlightStrips[index] = id
-            return (index, id)
+            inFlightViewportTiles[index] = id
+            let isVisible = !tileFrame(index, size: size).intersection(rect).isEmpty
+            return (index, id, isVisible)
         }
+        let hasInFlight = !inFlightViewportTiles.isEmpty
         guardLock.unlock()
-        CATransaction.commit()
+        if awaitsFirstViewportTile, requests.isEmpty, !hasInFlight {
+            finishViewportTileTransaction()
+        } else {
+            CATransaction.commit()
+        }
 
-        for (index, id) in requests {
-            let frame = stripFrame(index, size: size)
-            Self.displayQueue.async { [weak self, weak task] in
+        for (index, id, isVisible) in requests {
+            let frame = tileFrame(index, size: size)
+            let priority: RichDisplayWorker.Priority = isVisible ? .visible : .prefetch
+            let visibilityCheck: () -> Bool = { [weak self] in
+                self?.isViewportTileStillVisible(index, id: id, frame: frame, generation: token) == true
+            }
+            RichDisplayWorker.shared.async(priority: priority, isStillVisible: visibilityCheck) { [weak self, weak task] in
                 let cancelled = { [weak self] in
-                    self?.isCurrentStrip(index, id: id, generation: token) != true
+                    self?.isCurrentViewportTile(index, id: id, generation: token) != true
                 }
                 guard !cancelled(), let display = task?.display else { return }
-                let image = Self.renderStrip(frame: frame, size: size, scale: scale, display: display, isCancelled: cancelled)
+                let image = Self.renderViewportTile(frame: frame, size: size, scale: scale, display: display, isCancelled: cancelled)
                 DispatchQueue.main.async { [weak self] in
                     guard let self, !cancelled() else { return }
                     self.guardLock.lock()
-                    self.inFlightStrips.removeValue(forKey: index)
+                    self.inFlightViewportTiles.removeValue(forKey: index)
                     self.guardLock.unlock()
                     guard let image else {
                         self.scheduledWindow = nil
@@ -435,53 +623,65 @@ final class RichRenderLayer: CALayer {
                     }
                     CATransaction.begin()
                     CATransaction.setDisableActions(true)
-                    self.installStrip(image, index: index, frame: frame, scale: scale)
-                    self.finishStripTransaction()
+                    self.installViewportTile(image, index: index, frame: frame, scale: scale)
+                    self.finishViewportTileTransaction()
                 }
             }
         }
     }
 
-    private static func stripRange(in rect: CGRect) -> ClosedRange<Int>? {
-        guard !rect.isEmpty else { return nil }
-        return Int(floor(rect.minY / stripHeight))...Int(ceil(rect.maxY / stripHeight) - 1)
+    private func tileFrame(_ index: TileIndex, size: CGSize) -> CGRect {
+        let edge = Self.tileEdge
+        let rect = CGRect(x: CGFloat(index.column) * edge, y: CGFloat(index.row) * edge,
+                          width: edge, height: edge)
+        return rect.intersection(CGRect(origin: .zero, size: size))
     }
 
-    private func stripFrame(_ index: Int, size: CGSize) -> CGRect {
-        let y = CGFloat(index) * Self.stripHeight
-        return CGRect(x: 0, y: y, width: size.width, height: min(Self.stripHeight, size.height - y))
-    }
-
-    private func isCurrentStrip(_ index: Int, id: UUID, generation token: UInt) -> Bool {
+    private func isCurrentViewportTile(_ index: TileIndex, id: UUID, generation token: UInt) -> Bool {
         guardLock.lock()
         defer { guardLock.unlock() }
-        return generation == token && activeKeepRange?.contains(index) == true && inFlightStrips[index] == id
+        return generation == token && inFlightViewportTiles[index] == id
     }
 
-    private static func renderStrip(frame: CGRect, size: CGSize, scale: CGFloat,
+    private func isViewportTileStillVisible(
+        _ index: TileIndex,
+        id: UUID,
+        frame: CGRect,
+        generation token: UInt
+    ) -> Bool {
+        guardLock.lock()
+        defer { guardLock.unlock() }
+        guard generation == token, inFlightViewportTiles[index] == id, !activeViewport.isNull else {
+            return false
+        }
+        return !activeViewport.intersection(frame).isEmpty
+    }
+
+    private static func renderViewportTile(frame: CGRect, size: CGSize, scale: CGFloat,
                                     display: (CGContext, CGSize, () -> Bool) -> Void,
                                     isCancelled: @escaping () -> Bool) -> CGImage? {
         renderImage(size: frame.size, scale: scale) { context in
-            context.translateBy(x: 0, y: frame.maxY - size.height)
+            context.translateBy(x: -frame.minX, y: frame.maxY - size.height)
             display(context, size, isCancelled)
         }
     }
 
-    private func installStrip(_ image: CGImage?, index: Int, frame: CGRect, scale: CGFloat) {
-        let strip = strips[index] ?? idleStrips.popLast() ?? CALayer()
-        strip.frame = frame
-        strip.contentsScale = scale
-        strip.contents = image
-        if strip.superlayer == nil { insertSublayer(strip, at: 0) }
-        strips[index] = strip
+    private func installViewportTile(_ image: CGImage?, index: TileIndex, frame: CGRect, scale: CGFloat) {
+        let tile = viewportTiles[index] ?? idleViewportTiles.popLast() ?? CALayer()
+        tile.frame = frame
+        tile.contentsScale = scale
+        tile.contents = image
+        if tile.superlayer == nil { insertSublayer(tile, at: 0) }
+        viewportTiles[index] = tile
+        dirtyViewportTiles.remove(index)
     }
 
-    private func finishStripTransaction() {
-        guard awaitsFirstStrip else {
+    private func finishViewportTileTransaction() {
+        guard awaitsFirstViewportTile else {
             CATransaction.commit()
             return
         }
-        awaitsFirstStrip = false
+        awaitsFirstViewportTile = false
         contents = nil
         tiledLayer?.removeFromSuperlayer()
         tiledLayer = nil
@@ -489,17 +689,21 @@ final class RichRenderLayer: CALayer {
         fadeRegions.removeAll()
         clearStreamingMask()
         CATransaction.commit()
-        stripTask?.didDisplay?()
+        viewportTask?.didDisplay?()
     }
 
-    private func removeStrips() {
-        guard !strips.isEmpty || !idleStrips.isEmpty else { return }
-        for strip in strips.values {
-            strip.contents = nil
-            strip.removeFromSuperlayer()
+    private func removeViewportTiles() {
+        dirtyViewportTiles.removeAll()
+        viewportSummary = nil
+        lastViewportSize = .zero
+        lastViewportScale = 0
+        guard !viewportTiles.isEmpty || !idleViewportTiles.isEmpty else { return }
+        for tile in viewportTiles.values {
+            tile.contents = nil
+            tile.removeFromSuperlayer()
         }
-        strips.removeAll()
-        idleStrips.removeAll()
+        viewportTiles.removeAll()
+        idleViewportTiles.removeAll()
     }
 
     private func displayTiled(_ task: RichRenderLayerDisplayTask, size: CGSize, scale: CGFloat, token: UInt) {
@@ -523,7 +727,7 @@ final class RichRenderLayer: CALayer {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             self.contents = nil
-            self.removeStrips()
+            self.removeViewportTiles()
             CATransaction.commit()
             task?.didDisplay?()
         }
@@ -612,12 +816,12 @@ final class RichRenderLayer: CALayer {
     private func invalidateDisplay() {
         guardLock.lock()
         generation &+= 1
-        activeKeepRange = nil
-        inFlightStrips.removeAll()
+        activeViewport = .null
+        inFlightViewportTiles.removeAll()
         guardLock.unlock()
-        stripTask = nil
+        viewportTask = nil
         scheduledWindow = nil
-        awaitsFirstStrip = false
+        awaitsFirstViewportTile = false
         pendingBitmapTask = nil
     }
 
@@ -632,8 +836,8 @@ final class RichRenderLayer: CALayer {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         contents = nil
-        stripTask = nil
-        removeStrips()
+        viewportTask = nil
+        removeViewportTiles()
         tiledLayer?.removeFromSuperlayer()
         tiledLayer = nil
         clearStreamingMask()

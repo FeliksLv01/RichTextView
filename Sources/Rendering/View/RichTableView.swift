@@ -97,6 +97,7 @@ final class RichTableView: UIView {
 
 private final class RichTableLayer: CALayer {
     var drawTable: ((CGContext) -> Void)?
+    override func display() {}
     override func draw(in context: CGContext) { drawTable?(context) }
 }
 
@@ -105,10 +106,6 @@ private final class RichTiledTableCanvas: RichTableCanvas {
 }
 
 class RichTableCanvas: UIView, UIGestureRecognizerDelegate {
-    private static let displayQueue = DispatchQueue(
-        label: "io.github.felikslv01.rich-text-view.table-display",
-        qos: .userInitiated
-    )
     override class var layerClass: AnyClass { RichTableLayer.self }
     private var model: RichTableLayoutModel?
     private(set) var loadedImages: [String: UIImage] = [:]
@@ -197,7 +194,7 @@ class RichTableCanvas: UIView, UIGestureRecognizerDelegate {
         (layer as? RichTableLayer)?.drawTable = draw
         displayGeneration &+= 1
         let token = displayGeneration
-        Self.displayQueue.async { [weak self] in
+        RichDisplayWorker.shared.async { [weak self] in
             let image: CGImage? = autoreleasepool {
                 let format = UIGraphicsImageRendererFormat()
                 format.scale = scale

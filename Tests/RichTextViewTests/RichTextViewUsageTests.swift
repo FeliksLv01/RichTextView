@@ -565,6 +565,290 @@ final class RichTextViewUsageTests: XCTestCase {
         XCTAssertNil(layer.contents, "A reused view must reject stale rendering results")
     }
 
+    func testHorizontalCodeTracksInnerAndOuterScrolling() async throws {
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 400))
+        let document = UIScrollView(frame: window.bounds)
+        document.contentSize = CGSize(width: 320, height: 12000)
+        window.addSubview(document)
+        let code = RichCodeBlockView(frame: CGRect(x: 0, y: 0, width: 320, height: 5000))
+        document.addSubview(code)
+        let source = String(repeating: String(repeating: "a", count: 400) + "\n", count: 260)
+        code.apply(attributedCode: NSAttributedString(string: source, attributes: [.font: UIFont.monospacedSystemFont(ofSize: 14, weight: .regular)]),
+                   language: "Swift", backgroundColor: .clear, contentInsets: .zero, cornerRadius: 0)
+        code.layoutIfNeeded()
+        let scroll = try XCTUnwrap(code.subviews.compactMap { $0 as? UIScrollView }.first)
+        let text = try XCTUnwrap(scroll.subviews.compactMap { $0 as? RichTextView }.first)
+        XCTAssertGreaterThan(scroll.contentSize.width, 2048)
+        text.layer.displayIfNeeded()
+        func waitForTile(x: CGFloat, y: CGFloat) async {
+            let ready = expectation(for: NSPredicate { _, _ in
+                text.layer.sublayers?.contains { $0.frame.origin == CGPoint(x: x, y: y) && $0.contents != nil } == true
+            }, evaluatedWith: nil)
+            await fulfillment(of: [ready], timeout: 3)
+        }
+        await waitForTile(x: 0, y: 0)
+        scroll.contentOffset.x = 1536
+        await waitForTile(x: 1536, y: 0)
+        document.contentOffset.y = 2080
+        await waitForTile(x: 1536, y: 2048)
+        XCTAssertFalse(text.layer.sublayers?.contains { $0.frame.minY == 0 } == true)
+        document.contentOffset.y = 6400
+        XCTAssertFalse(text.layer.sublayers?.contains { $0.contents != nil } == true, "Offscreen code releases all tiles")
+        document.contentOffset.y = 2080
+        await waitForTile(x: 1536, y: 2048)
+
+        // Moving the code block vertically without scrolling updates its viewport.
+        code.frame.origin.y = 2080
+        await waitForTile(x: 1536, y: 0)
+
+        // Detaching from the window immediately drops viewport tiles without reverting to CATiledLayer.
+        code.removeFromSuperview()
+        XCTAssertFalse(text.layer.sublayers?.contains { $0.contents != nil || $0 is CATiledLayer } == true)
+        document.addSubview(code)
+        await waitForTile(x: 1536, y: 0)
+
+        code.prepareForReuse()
+        XCTAssertEqual(scroll.contentOffset, .zero)
+        XCTAssertEqual(text.frame, .zero)
+        XCTAssertNil(text.currentLayout)
+    }
+
+    func testOffscreenViewportRedrawClearsStaleBackingAndNotifiesDisplay() {
+        let layer = RichRenderLayer()
+        let delegate = StreamingLayerDelegate()
+        layer.richDisplayDelegate = delegate
+        delegate.task.display = { context, size, _ in
+            context.fill(CGRect(origin: .zero, size: size))
+        }
+
+        // Start with a non-tiled bitmap, then grow past the tiling threshold while offscreen.
+        layer.bounds = CGRect(x: 0, y: 0, width: 200, height: 200)
+        layer.display()
+        XCTAssertNotNil(layer.contents)
+
+        var notified = 0
+        delegate.task.didDisplay = { notified += 1 }
+        layer.updateVisibleRect(.null)
+        layer.bounds = CGRect(x: 0, y: 0, width: 200, height: 2048)
+        layer.setNeedsDisplay()
+        layer.displayIfNeeded()
+        XCTAssertNil(layer.contents)
+        XCTAssertEqual(notified, 1)
+
+        // Switch to CATiledLayer, then mark offscreen again and ensure CATiledLayer is detached.
+        layer.updateVisibleRect(nil)
+        layer.displayIfNeeded()
+        XCTAssertTrue(layer.sublayers?.contains { $0 is CATiledLayer } == true)
+        layer.updateVisibleRect(.null)
+        layer.displayIfNeeded()
+        XCTAssertFalse(layer.sublayers?.contains { $0 is CATiledLayer } == true)
+    }
+
+    func testStreamingViewportPreservesUnchangedPrefixTiles() async throws {
+        let view = makeView()
+        let layer = try XCTUnwrap(view.layer as? RichRenderLayer)
+        let engine = RichTextLayoutEngine()
+        func applyTail(_ tail: String) {
+            let document = RichContentDocument(id: "stream", children: [
+                .paragraph(id: "fixed", text: String(repeating: "Stable prefix paragraph line. ", count: 180)),
+                .paragraph(id: "tail", text: tail)
+            ])
+            let snapshot = RichContentRenderer().render(
+                document: document, constrainedWidth: 320, configuration: .standard
+            ).snapshot
+            let layout = engine.layout(
+                snapshot: snapshot,
+                constrainedTo: CGSize(width: 320, height: CGFloat.greatestFiniteMagnitude)
+            )
+            view.frame.size = CGSize(width: 320, height: max(1536, layout.contentSize.height))
+            view.apply(snapshot, layout: layout)
+            let tailMinY = layout.textRunBoxes.last?.frame.minY ?? 1024
+            view.updateVisibleRect(CGRect(x: 0, y: max(0, tailMinY - 300), width: 320, height: 600))
+            layer.displayIfNeeded()
+        }
+
+        applyTail("Initial tail")
+        let readyFirst = expectation(for: NSPredicate { _, _ in
+            let tiles = layer.sublayers ?? []
+            return !tiles.isEmpty && tiles.allSatisfy { $0.contents != nil }
+        }, evaluatedWith: nil)
+        await fulfillment(of: [readyFirst], timeout: 3)
+
+        let tailOriginY = try XCTUnwrap(view.currentLayout?.textRunBoxes.last?.frame.minY)
+        XCTAssertGreaterThan(tailOriginY, 512)
+        let cleanTileY = floor(tailOriginY / 512 - 1) * 512
+        let dirtyTileY = floor(tailOriginY / 512) * 512
+        let cleanBefore = try XCTUnwrap(layer.sublayers?.first { $0.frame.minY == cleanTileY }?.contents as AnyObject?)
+        let dirtyBefore = try XCTUnwrap(layer.sublayers?.first { $0.frame.minY == dirtyTileY }?.contents as AnyObject?)
+
+        applyTail("Initial tail with appended streaming tokens")
+        let updatedTail = expectation(for: NSPredicate { _, _ in
+            guard let current = layer.sublayers?.first(where: { $0.frame.minY == dirtyTileY })?.contents else {
+                return false
+            }
+            return current as AnyObject !== dirtyBefore
+        }, evaluatedWith: nil)
+        await fulfillment(of: [updatedTail], timeout: 3)
+
+        let cleanAfter = try XCTUnwrap(layer.sublayers?.first { $0.frame.minY == cleanTileY }?.contents as AnyObject?)
+        XCTAssertTrue(cleanAfter === cleanBefore, "Unchanged prefix viewport tile must not be redrawn")
+    }
+
+    func testDisplayWorkerPinsSingleRenderThreadForCoreTextReuse() async throws {
+        let layout = try XCTUnwrap(RichCoreTextLayout(
+            attributedText: NSAttributedString(
+                string: "Pinned display worker thread line\nSecond line",
+                attributes: [.font: UIFont.systemFont(ofSize: 15)]
+            ),
+            constrainedWidth: 200
+        ))
+        func sampleWorkerLines() async -> [ObjectIdentifier] {
+            await withCheckedContinuation { continuation in
+                RichDisplayWorker.shared.async {
+                    continuation.resume(returning: layout.linesForCurrentThread().map(ObjectIdentifier.init))
+                }
+            }
+        }
+        let first = await sampleWorkerLines()
+        await Task.yield()
+        let second = await sampleWorkerLines()
+        XCTAssertEqual(first, second)
+    }
+
+    func testDisplayWorkerVisibleJobsPreemptQueuedPrefetchAndDemoteStaleVisible() async {
+        let gate = DispatchSemaphore(value: 0)
+        let startedBlocker = expectation(description: "Worker occupied by initial job")
+        let completedAll = expectation(description: "All scheduled jobs finished")
+        completedAll.expectedFulfillmentCount = 4
+        final class Recorder: @unchecked Sendable {
+            private let lock = NSLock()
+            private var items: [String] = []
+            var stillVisible = true
+            func append(_ item: String) { lock.withLock { items.append(item) } }
+            func snapshot() -> [String] { lock.withLock { items } }
+        }
+        let recorder = Recorder()
+
+        RichDisplayWorker.shared.async(priority: .visible) {
+            startedBlocker.fulfill()
+            _ = gate.wait(timeout: .now() + 3)
+        }
+        await fulfillment(of: [startedBlocker], timeout: 2)
+
+        RichDisplayWorker.shared.async(priority: .prefetch) {
+            recorder.append("prefetch-1")
+            completedAll.fulfill()
+        }
+        RichDisplayWorker.shared.async(priority: .visible, isStillVisible: { recorder.stillVisible }) {
+            recorder.append("stale-visible-demoted")
+            completedAll.fulfill()
+        }
+        recorder.stillVisible = false
+        RichDisplayWorker.shared.async(priority: .visible, isStillVisible: { true }) {
+            recorder.append("current-visible")
+            completedAll.fulfill()
+        }
+        RichDisplayWorker.shared.async(priority: .prefetch) {
+            recorder.append("prefetch-2")
+            completedAll.fulfill()
+        }
+        gate.signal()
+        await fulfillment(of: [completedAll], timeout: 3)
+        XCTAssertEqual(
+            recorder.snapshot(),
+            ["current-visible", "prefetch-1", "prefetch-2", "stale-visible-demoted"]
+        )
+    }
+
+    func testMediumStaticLayerRendersAsynchronouslyOffMainThread() async {
+        let layer = RichRenderLayer()
+        layer.bounds = CGRect(x: 0, y: 0, width: 360, height: 600)
+        let delegate = StreamingLayerDelegate()
+        layer.richDisplayDelegate = delegate
+        let rendered = expectation(description: "Medium static bitmap installed asynchronously")
+        var drewOnBackground = false
+        delegate.task.display = { context, size, _ in
+            drewOnBackground = !Thread.isMainThread
+            context.fill(CGRect(origin: .zero, size: size))
+        }
+        delegate.task.didDisplay = { rendered.fulfill() }
+        layer.setNeedsDisplay()
+        layer.displayIfNeeded()
+        XCTAssertNil(layer.contents, "Medium static view should not block main thread synchronously")
+        await fulfillment(of: [rendered], timeout: 2)
+        XCTAssertTrue(drewOnBackground)
+        XCTAssertNotNil(layer.contents)
+    }
+
+    func testCodeBlockAvoidsRoundedContainerOffscreenClipping() throws {
+        let code = RichCodeBlockView(frame: CGRect(x: 0, y: 0, width: 320, height: 240))
+        code.apply(
+            attributedCode: NSAttributedString(string: "let x = 1"),
+            language: "swift",
+            backgroundColor: .secondarySystemBackground,
+            contentInsets: .zero,
+            cornerRadius: 10
+        )
+        code.layoutIfNeeded()
+        XCTAssertFalse(code.clipsToBounds)
+        let scroll = try XCTUnwrap(code.subviews.compactMap { $0 as? UIScrollView }.first)
+        XCTAssertTrue(scroll.clipsToBounds)
+        XCTAssertEqual(scroll.layer.cornerRadius, 0)
+    }
+
+    func testViewportBoundsBothAxesAndTranslatesClips() async {
+        let layer = RichRenderLayer()
+        layer.bounds = CGRect(x: 0, y: 0, width: 3200, height: 2176)
+        let delegate = StreamingLayerDelegate()
+        layer.richDisplayDelegate = delegate
+        let viewport = CGRect(x: 3072, y: 2048, width: 128, height: 128)
+        let visible = expectation(description: "Bottom-right tile draws first in document coordinates")
+        var first = true
+        delegate.task.display = { context, size, _ in
+            let clip = context.boundingBoxOfClipPath
+            if first {
+                first = false
+                XCTAssertEqual(CGRect(x: clip.minX, y: size.height - clip.maxY, width: clip.width, height: clip.height), viewport)
+                visible.fulfill()
+            }
+            context.fill(clip)
+        }
+        layer.updateVisibleRect(viewport)
+        layer.displayIfNeeded()
+        let ready = expectation(for: NSPredicate { _, _ in
+            let tiles = layer.sublayers ?? []
+            return tiles.count == 4 && tiles.allSatisfy {
+                $0.contents != nil && $0.frame.width <= 512 && $0.frame.height <= 512
+            } && tiles.contains { $0.frame == viewport }
+        }, evaluatedWith: nil)
+        await fulfillment(of: [visible, ready], timeout: 3)
+    }
+
+    func testHorizontalOnlyViewportEvictsDistantColumnsAndReusesOverlap() async throws {
+        let layer = RichRenderLayer()
+        layer.bounds = CGRect(x: 0, y: 0, width: 48_000, height: 100)
+        let delegate = StreamingLayerDelegate()
+        layer.richDisplayDelegate = delegate
+        delegate.task.display = { context, _, _ in context.fill(context.boundingBoxOfClipPath) }
+        func move(_ x: CGFloat, expecting columns: Set<CGFloat>) async {
+            layer.updateVisibleRect(CGRect(x: x, y: 0, width: 512, height: 100))
+            layer.displayIfNeeded()
+            let ready = expectation(for: NSPredicate { _, _ in
+                let tiles = layer.sublayers ?? []
+                return Set(tiles.map { $0.frame.minX }) == columns && tiles.allSatisfy { $0.contents != nil }
+            }, evaluatedWith: nil)
+            await fulfillment(of: [ready], timeout: 3)
+        }
+        await move(0, expecting: [0, 512])
+        let first = try XCTUnwrap(layer.sublayers?.first { $0.frame.minX == 512 }?.contents)
+        await move(512, expecting: [0, 512, 1024])
+        XCTAssertTrue(layer.sublayers?.first { $0.frame.minX == 512 }?.contents as AnyObject? === first as AnyObject)
+        await move(4096, expecting: [3584, 4096, 4608])
+        layer.updateVisibleRect(nil)
+        layer.displayIfNeeded()
+        XCTAssertTrue(layer.sublayers?.contains { $0 is CATiledLayer } == true)
+    }
+
     func testAsyncViewportPrioritizesVisibleStripsAndCancelsObsoleteWork() async {
         let layer = RichRenderLayer()
         layer.bounds = CGRect(x: 0, y: 0, width: 80, height: 12_288)
