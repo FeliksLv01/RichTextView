@@ -10,6 +10,14 @@ public struct RichLineBox: Sendable {
     }
 }
 
+struct RichCodeBlockSelectionBox: Sendable {
+    let id: String
+    let frame: CGRect
+    let cornerRadius: CGFloat
+    let globalRange: NSRange
+    let copyText: String
+}
+
 public final class RichTextLayout: Sendable {
     public let rootElementID: String
     public let constrainedSize: CGSize
@@ -40,6 +48,7 @@ public final class RichTextLayout: Sendable {
     let remoteImageSources: [String: RichImageSource]
     let snapshot: RichElementSnapshot?
     let codeBlockTextByID: [String: String]
+    let codeBlockSelectionBoxes: [RichCodeBlockSelectionBox]
 
     public convenience init(
         rootElementID: String,
@@ -49,7 +58,7 @@ public final class RichTextLayout: Sendable {
         lines: [RichLineBox]
     ) {
         self.init(rootElementID: rootElementID, constrainedSize: constrainedSize, contentSize: contentSize,
-                  runBoxes: runBoxes, lines: lines, codeBlockTextByID: [:])
+                  runBoxes: runBoxes, lines: lines, codeBlockTextByID: [:], codeBlockSelectionBoxes: [])
     }
 
     init(
@@ -59,10 +68,12 @@ public final class RichTextLayout: Sendable {
         runBoxes: [RichRunBox],
         lines: [RichLineBox],
         codeBlockTextByID: [String: String],
+        codeBlockSelectionBoxes: [RichCodeBlockSelectionBox] = [],
         snapshot: RichElementSnapshot? = nil
     ) {
         self.snapshot = snapshot
         self.codeBlockTextByID = codeBlockTextByID
+        self.codeBlockSelectionBoxes = codeBlockSelectionBoxes
         self.rootElementID = rootElementID
         self.constrainedSize = constrainedSize
         self.contentSize = contentSize

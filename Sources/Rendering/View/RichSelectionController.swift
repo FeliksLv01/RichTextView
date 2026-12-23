@@ -196,37 +196,55 @@ final class RichSelectionController: NSObject, UIGestureRecognizerDelegate {
             guard selectableHit(at: point) else { return nil }
             return selectableGlobalRange
         case .currentLine:
-            if let hit = layout?.textHit(at: point),
-               let localRange = hit.runBox.layout.lineRange(at: hit.localPoint) {
-                return NSRange(
-                    location: hit.runBox.globalRange.location + localRange.location,
-                    length: localRange.length
-                )
+            if let hit = layout?.textHit(at: point) {
+                if let codeBlock = codeBlockSelectionBox(containing: hit.runBox.globalRange) {
+                    return codeBlock.globalRange
+                }
+                if let localRange = hit.runBox.layout.lineRange(at: hit.localPoint) {
+                    return NSRange(
+                        location: hit.runBox.globalRange.location + localRange.location,
+                        length: localRange.length
+                    )
+                }
             }
             return atomicSelectionRange(at: point)
         case .paragraph:
             if let range = layout?.listItemSelectionRange(at: point) {
                 return range
             }
-            if let hit = layout?.textHit(at: point),
-               let localRange = hit.runBox.layout.paragraphRange(at: hit.localPoint)
-                   ?? hit.runBox.layout.lineRange(at: hit.localPoint) {
-                return NSRange(
-                    location: hit.runBox.globalRange.location + localRange.location,
-                    length: localRange.length
-                )
+            if let hit = layout?.textHit(at: point) {
+                if let codeBlock = codeBlockSelectionBox(containing: hit.runBox.globalRange) {
+                    return codeBlock.globalRange
+                }
+                if let localRange = hit.runBox.layout.paragraphRange(at: hit.localPoint)
+                    ?? hit.runBox.layout.lineRange(at: hit.localPoint) {
+                    return NSRange(
+                        location: hit.runBox.globalRange.location + localRange.location,
+                        length: localRange.length
+                    )
+                }
             }
             return atomicSelectionRange(at: point)
         case .word:
-            if let hit = layout?.textHit(at: point),
-               let localRange = hit.runBox.layout.wordRange(at: hit.localPoint)
-                   ?? hit.runBox.layout.lineRange(at: hit.localPoint) {
-                return NSRange(
-                    location: hit.runBox.globalRange.location + localRange.location,
-                    length: localRange.length
-                )
+            if let hit = layout?.textHit(at: point) {
+                if let codeBlock = codeBlockSelectionBox(containing: hit.runBox.globalRange) {
+                    return codeBlock.globalRange
+                }
+                if let localRange = hit.runBox.layout.wordRange(at: hit.localPoint)
+                    ?? hit.runBox.layout.lineRange(at: hit.localPoint) {
+                    return NSRange(
+                        location: hit.runBox.globalRange.location + localRange.location,
+                        length: localRange.length
+                    )
+                }
             }
             return atomicSelectionRange(at: point)
+        }
+    }
+
+    private func codeBlockSelectionBox(containing range: NSRange) -> RichCodeBlockSelectionBox? {
+        layout?.codeBlockSelectionBoxes.first {
+            $0.globalRange.length > 0 && NSIntersectionRange($0.globalRange, range).length > 0
         }
     }
 
@@ -354,7 +372,8 @@ final class RichSelectionController: NSObject, UIGestureRecognizerDelegate {
 
     private func updateOverlay(for range: NSRange, showMenu: Bool = false, menuHandle: RichSelectionHandleKind? = nil) {
         guard let hostView, let window = selectionWindow else { return }
-        let rects = selectionRects(for: range)
+        let highlightRects = selectionHighlightRects(for: range)
+        let rects = highlightRects.map(\.rect)
         guard let fallbackFirst = rects.first, let fallbackLast = rects.last else {
             clearSelection()
             return
@@ -380,7 +399,7 @@ final class RichSelectionController: NSObject, UIGestureRecognizerDelegate {
         }
         if let highlightView {
             hostView.bringSubviewToFront(highlightView)
-            highlightView.update(rects: rects)
+            highlightView.update(rects: highlightRects)
         }
         syncHandles(in: enclosingScrollView())
         let selection = selection(for: range)
@@ -399,34 +418,55 @@ final class RichSelectionController: NSObject, UIGestureRecognizerDelegate {
     // NOTE: inline attachment 的 run box 以 overlay 形式后置，runBoxes 数组序不等于阅读序。
     private func boundaryRect(at position: Int, takingLast: Bool) -> CGRect? {
         guard position >= 0 else { return nil }
+        if let codeBlock = layout?.codeBlockSelectionBoxes.first(where: { NSLocationInRange(position, $0.globalRange) }) {
+            return codeBlock.frame
+        }
         let unitRange = composedUnitGlobalRange(at: position) ?? NSRange(location: position, length: 1)
-        let rects = selectionRects(for: unitRange)
+        let rects = selectionHighlightRects(for: unitRange).map(\.rect)
         return takingLast ? rects.last : rects.first
     }
 
-    private func selectionRects(for globalRange: NSRange) -> [CGRect] {
+    private func selectionHighlightRects(for globalRange: NSRange) -> [RichSelectionHighlightRect] {
         guard let layout else { return [] }
-        return layout.runBoxes.flatMap { runBox -> [CGRect] in
+        let matchedCodeBlocks = layout.codeBlockSelectionBoxes.filter {
+            NSIntersectionRange(globalRange, $0.globalRange).length > 0
+        }
+        var emittedCodeBlockIDs: Set<String> = []
+        return layout.runBoxes.flatMap { runBox -> [RichSelectionHighlightRect] in
             if let textRunBox = runBox as? RichTextRunBox {
                 guard textRunBox.isSelectable else { return [] }
                 let intersection = NSIntersectionRange(globalRange, textRunBox.globalRange)
                 guard intersection.length > 0 else { return [] }
+                if let codeBlock = matchedCodeBlocks.first(where: {
+                    NSIntersectionRange(textRunBox.globalRange, $0.globalRange).length > 0
+                }) {
+                    guard emittedCodeBlockIDs.insert(codeBlock.id).inserted else { return [] }
+                    return [RichSelectionHighlightRect(codeBlock.frame, cornerRadius: codeBlock.cornerRadius)]
+                }
                 let localRange = NSRange(
                     location: intersection.location - textRunBox.globalRange.location,
                     length: intersection.length
                 )
                 return textRunBox.layout.selectionRects(for: localRange).map { rect in
-                    rect.offsetBy(dx: textRunBox.frame.minX, dy: textRunBox.frame.minY)
+                    RichSelectionHighlightRect(rect.offsetBy(dx: textRunBox.frame.minX, dy: textRunBox.frame.minY))
                 }
             }
             if let imageRunBox = runBox as? RichImageRunBox,
                NSIntersectionRange(globalRange, imageRunBox.globalRange).length > 0 {
-                return [imageRunBox.frame]
+                return [RichSelectionHighlightRect(imageRunBox.frame)]
             }
             if let attachmentRunBox = runBox as? RichAttachmentRunBox,
                !attachmentRunBox.isInlineOverlay,
                NSIntersectionRange(globalRange, attachmentRunBox.globalRange).length > 0 {
-                return [attachmentRunBox.contentFrame]
+                if let codeBlock = matchedCodeBlocks.first(where: {
+                    NSIntersectionRange(attachmentRunBox.globalRange, $0.globalRange).length > 0
+                }) {
+                    guard emittedCodeBlockIDs.insert(codeBlock.id).inserted else { return [] }
+                    return [RichSelectionHighlightRect(codeBlock.frame, cornerRadius: codeBlock.cornerRadius)]
+                }
+                let cornerRadius = (attachmentRunBox.element.provider as? RichTableViewProvider)?
+                    .model.style.cornerRadius ?? 1.5
+                return [RichSelectionHighlightRect(attachmentRunBox.contentFrame, cornerRadius: cornerRadius)]
             }
             return []
         }
@@ -434,11 +474,21 @@ final class RichSelectionController: NSObject, UIGestureRecognizerDelegate {
 
     private func copyText(for globalRange: NSRange) -> String {
         guard let layout else { return "" }
+        let matchedCodeBlocks = layout.codeBlockSelectionBoxes.filter {
+            NSIntersectionRange(globalRange, $0.globalRange).length > 0
+        }
+        var emittedCodeBlockIDs: Set<String> = []
         return layout.runBoxes.compactMap { runBox -> String? in
             if let textRunBox = runBox as? RichTextRunBox {
                 guard textRunBox.isSelectable else { return nil }
                 let intersection = NSIntersectionRange(globalRange, textRunBox.globalRange)
                 guard intersection.length > 0 else { return nil }
+                if let codeBlock = matchedCodeBlocks.first(where: {
+                    NSIntersectionRange(textRunBox.globalRange, $0.globalRange).length > 0
+                }) {
+                    guard emittedCodeBlockIDs.insert(codeBlock.id).inserted else { return nil }
+                    return codeBlock.copyText
+                }
                 let selectedLocalRange = NSRange(
                     location: intersection.location - textRunBox.globalRange.location,
                     length: intersection.length
@@ -469,6 +519,12 @@ final class RichSelectionController: NSObject, UIGestureRecognizerDelegate {
             if let attachmentRunBox = runBox as? RichAttachmentRunBox,
                !attachmentRunBox.isInlineOverlay,
                NSIntersectionRange(globalRange, attachmentRunBox.globalRange).length > 0 {
+                if let codeBlock = matchedCodeBlocks.first(where: {
+                    NSIntersectionRange(attachmentRunBox.globalRange, $0.globalRange).length > 0
+                }) {
+                    guard emittedCodeBlockIDs.insert(codeBlock.id).inserted else { return nil }
+                    return codeBlock.copyText
+                }
                 return attachmentRunBox.element.copyText
             }
             return nil
@@ -695,6 +751,11 @@ final class RichSelectionController: NSObject, UIGestureRecognizerDelegate {
 
     private func composedUnitGlobalRange(at candidate: Int) -> NSRange? {
         guard candidate >= 0, let layout else { return nil }
+        if let codeBlock = layout.codeBlockSelectionBoxes.first(where: {
+            $0.globalRange.length > 0 && NSLocationInRange(candidate, $0.globalRange)
+        }) {
+            return codeBlock.globalRange
+        }
         for runBox in layout.textRunBoxes where runBox.isSelectable && NSLocationInRange(candidate, runBox.globalRange) {
             let local = candidate - runBox.globalRange.location
             let seq = (runBox.text.string as NSString).rangeOfComposedCharacterSequence(at: local)
@@ -723,6 +784,14 @@ final class RichSelectionController: NSObject, UIGestureRecognizerDelegate {
 
     private func snapComposedBoundary(at offset: Int, upperEdge: Bool) -> Int {
         guard let layout else { return offset }
+        for codeBlock in layout.codeBlockSelectionBoxes where codeBlock.globalRange.length > 0 {
+            if !upperEdge, NSLocationInRange(offset, codeBlock.globalRange) {
+                return codeBlock.globalRange.location
+            }
+            if upperEdge, offset > codeBlock.globalRange.location, offset < NSMaxRange(codeBlock.globalRange) {
+                return NSMaxRange(codeBlock.globalRange)
+            }
+        }
         for runBox in layout.textRunBoxes where runBox.isSelectable {
             if !upperEdge, NSLocationInRange(offset, runBox.globalRange) {
                 let local = offset - runBox.globalRange.location
@@ -742,6 +811,11 @@ final class RichSelectionController: NSObject, UIGestureRecognizerDelegate {
 
     private func closestGlobalPosition(at point: CGPoint) -> Int? {
         guard let layout else { return nil }
+        if let codeBlock = layout.codeBlockSelectionBoxes.first(where: { $0.frame.contains(point) }) {
+            return point.y < codeBlock.frame.midY
+                ? codeBlock.globalRange.location
+                : NSMaxRange(codeBlock.globalRange)
+        }
         let runBoxes = layout.runBoxes.filter { runBox in
             guard selectableRange(for: runBox) != nil else { return false }
             if let attachment = runBox as? RichAttachmentRunBox, attachment.isInlineOverlay { return false }

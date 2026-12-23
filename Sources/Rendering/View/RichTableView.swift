@@ -63,6 +63,7 @@ final class RichTableView: UIView {
     }
 
     func prepareForReuse() {
+        canvas?.prepareForReuse()
         canvas?.removeFromSuperview()
         canvas = nil
         model = nil
@@ -78,12 +79,6 @@ final class RichTableView: UIView {
         if scrollView.contentOffset.x > maximumOffset { scrollView.contentOffset.x = maximumOffset }
         scrollView.showsHorizontalScrollIndicator = maximumOffset > 0.5
         scrollView.isScrollEnabled = maximumOffset > 0.5
-    }
-
-    override func didMoveToWindow() {
-        super.didMoveToWindow()
-        guard window != nil, let model, model.contentSize.width > model.viewportSize.width + 0.5 else { return }
-        scrollView.flashScrollIndicators()
     }
 
     override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
@@ -106,6 +101,10 @@ private final class RichTiledTableCanvas: RichTableCanvas {
 }
 
 class RichTableCanvas: UIView, UIGestureRecognizerDelegate {
+    private static let displayQueue = DispatchQueue(
+        label: "io.github.felikslv01.rich-text-view.table-display",
+        qos: .userInitiated
+    )
     override class var layerClass: AnyClass { RichTableLayer.self }
     private var model: RichTableLayoutModel?
     private(set) var loadedImages: [String: UIImage] = [:]
@@ -148,19 +147,37 @@ class RichTableCanvas: UIView, UIGestureRecognizerDelegate {
         if let model { redraw(model, traits: traitCollection) }
     }
 
+    func prepareForReuse() {
+        displayGeneration &+= 1
+        model = nil
+        tileTask = nil
+        loadedImages.removeAll()
+        accessibilityElements = nil
+        (layer as? RichTableLayer)?.drawTable = nil
+        layer.contents = nil
+        attachments.prepareForReuse()
+    }
+
     func apply(_ model: RichTableLayoutModel) {
         self.model = model
         accessibilityElements = nil
-        let boxes = model.rows.flatMap { row in row.flatMap { cell in
-            cell.layout.attachmentRunBoxes.map { box in
-                RichAttachmentRunBox(element: box.element,
-                    frame: box.frame.offsetBy(dx: cell.frame.minX, dy: cell.frame.minY),
-                    contentFrame: box.contentFrame.offsetBy(dx: cell.frame.minX, dy: cell.frame.minY),
-                    globalRange: box.globalRange)
-            }
-        } }
+        let hasAttachments = model.rows.contains { row in
+            row.contains { !$0.layout.attachmentRunBoxes.isEmpty }
+        }
+        if hasAttachments {
+            let boxes = model.rows.flatMap { row in row.flatMap { cell in
+                cell.layout.attachmentRunBoxes.map { box in
+                    RichAttachmentRunBox(element: box.element,
+                        frame: box.frame.offsetBy(dx: cell.frame.minX, dy: cell.frame.minY),
+                        contentFrame: box.contentFrame.offsetBy(dx: cell.frame.minX, dy: cell.frame.minY),
+                        globalRange: box.globalRange)
+                }
+            } }
+            attachments.apply(boxes)
+        } else {
+            attachments.prepareForReuse()
+        }
         loadedImages = [:]
-        attachments.apply(boxes)
         redraw(model, traits: traitCollection)
     }
 
@@ -194,7 +211,7 @@ class RichTableCanvas: UIView, UIGestureRecognizerDelegate {
         (layer as? RichTableLayer)?.drawTable = draw
         displayGeneration &+= 1
         let token = displayGeneration
-        RichDisplayWorker.shared.async { [weak self] in
+        Self.displayQueue.async { [weak self] in
             let image: CGImage? = autoreleasepool {
                 let format = UIGraphicsImageRendererFormat()
                 format.scale = scale

@@ -1810,8 +1810,8 @@ final class RichSelectionTests: XCTestCase {
         XCTAssertFalse(selection.fragments.contains { $0.elementID.hasSuffix("/language") || $0.elementID.hasSuffix("/view-all") })
         let highlight = try XCTUnwrap(view.subviews.first { $0 is RichSelectionHighlightView })
         let path = try XCTUnwrap((highlight.layer as? CAShapeLayer)?.path)
-        XCTAssertFalse(path.contains(CGPoint(x: headerBox.frame.minX + 4, y: headerBox.frame.midY)))
-        XCTAssertFalse(path.contains(CGPoint(x: footerBox.frame.midX, y: footerBox.frame.midY)))
+        let codeBlock = try XCTUnwrap(layout.codeBlockSelectionBoxes.first)
+        XCTAssertTrue(path.boundingBoxOfPath.contains(codeBlock.frame.insetBy(dx: 1, dy: 1)))
     }
 
     func testInlineAttachmentSelectionCopiesInlineWithoutDuplicateRects() throws {
@@ -1913,6 +1913,62 @@ final class RichSelectionTests: XCTestCase {
         let afterWidth = try XCTUnwrap(view.currentLayout)
         XCTAssertFalse(afterWidth === afterResolver)
         XCTAssertEqual(afterWidth.constrainedSize.width, 180)
+    }
+
+    func testCodeBlockAndTableSelectAsWholeBlocksWithRoundedHighlight() throws {
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 360, height: 800))
+        let markdown = """
+        Intro line
+
+        ```python
+        import matplotlib.pyplot as plt
+        x = [1, 2, 3]
+        print(x)
+        ```
+
+        | A | B |
+        | --- | --- |
+        | 1 | 2 |
+        """
+        let view = RichTextView(frame: CGRect(x: 0, y: 0, width: 320, height: 600))
+        view.laysOutAsynchronously = false
+        view.isTextSelectionEnabled = true
+        view.initialSelectionPolicy = .word
+        window.addSubview(view)
+        view.setMarkdown(markdown)
+        view.layoutIfNeeded()
+
+        let layout = try XCTUnwrap(view.currentLayout)
+        let codeBlock = try XCTUnwrap(layout.codeBlockSelectionBoxes.first)
+        XCTAssertGreaterThan(codeBlock.frame.height, 40)
+        XCTAssertEqual(codeBlock.copyText, "import matplotlib.pyplot as plt\nx = [1, 2, 3]\nprint(x)")
+
+        let tableAttachment = try XCTUnwrap(layout.attachmentRunBoxes.first {
+            $0.element.provider is RichTableViewProvider
+        })
+        XCTAssertTrue(tableAttachment.globalRange.length > 0)
+
+        let controller = try enableSelection(in: view)
+        // Long-pressing inside the code block selects the entire code block as a single atomic unit.
+        controller.beginLongPress(at: CGPoint(x: codeBlock.frame.midX, y: codeBlock.frame.midY))
+        controller.finishInteraction()
+        let codeSelection = try XCTUnwrap(view.currentSelection)
+        XCTAssertEqual(codeSelection.globalRange, codeBlock.globalRange)
+        XCTAssertEqual(codeSelection.plainText, codeBlock.copyText)
+
+        let highlightLayer = try XCTUnwrap(
+            view.subviews.compactMap { $0 as? RichSelectionHighlightView }.first?.layer as? CAShapeLayer
+        )
+        let codePathBounds = try XCTUnwrap(highlightLayer.path?.boundingBoxOfPath)
+        XCTAssertTrue(codePathBounds.contains(codeBlock.frame.insetBy(dx: 1, dy: 1)))
+
+        // Extending selection into the table selects the whole table block as well.
+        controller.beginLongPress(at: CGPoint(x: codeBlock.frame.midX, y: codeBlock.frame.midY))
+        controller.extendSelection(to: CGPoint(x: tableAttachment.contentFrame.midX, y: tableAttachment.contentFrame.maxY - 2))
+        controller.finishInteraction()
+        let combinedPathBounds = try XCTUnwrap(highlightLayer.path?.boundingBoxOfPath)
+        XCTAssertTrue(combinedPathBounds.contains(codeBlock.frame.insetBy(dx: 1, dy: 1)))
+        XCTAssertTrue(combinedPathBounds.contains(tableAttachment.contentFrame.insetBy(dx: 1, dy: 1)))
     }
 
     private func enableSelection(in view: RichTextView) throws -> RichSelectionController {

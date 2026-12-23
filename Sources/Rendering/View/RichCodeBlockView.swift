@@ -272,7 +272,7 @@ final class RichCodeBlockViewProvider: RichAttachmentViewProvider, @unchecked Se
     private let language: String?
     private let backgroundColor: UIColor
     private let contentInsets: RichContainerInsets
-    private let cornerRadius: CGFloat
+    let cornerRadius: CGFloat
 
     init(
         nodeID: String,

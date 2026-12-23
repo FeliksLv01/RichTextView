@@ -11,6 +11,10 @@ final class RichAttachmentManager {
     private weak var hostView: UIView?
     private weak var ownerViewController: UIViewController?
     private var mounted: [String: MountedAttachment] = [:]
+    private var allRunBoxes: [RichAttachmentRunBox] = []
+    private var visibleRect: CGRect?
+    private var lastSyncedVisibleRect: CGRect?
+    private var tableImages: [String: UIImage] = [:]
 
     init(hostView: UIView) {
         self.hostView = hostView
@@ -18,15 +22,57 @@ final class RichAttachmentManager {
 
     func apply(_ runBoxes: [RichAttachmentRunBox]) {
         updateOwnerViewController()
-        let requiredIDs = Set(runBoxes.map(\.id))
+        allRunBoxes = runBoxes
+        lastSyncedVisibleRect = nil
+        syncMountedAttachments(updatesExisting: true)
+    }
+
+    func updateVisibleRect(_ rect: CGRect?) {
+        guard visibleRect != rect else { return }
+        visibleRect = rect
+        guard !allRunBoxes.isEmpty || !mounted.isEmpty else { return }
+        if let rect, !rect.isNull, !rect.isEmpty,
+           let last = lastSyncedVisibleRect, !last.isNull, !last.isEmpty,
+           abs(rect.minY - last.minY) < 128,
+           abs(rect.maxY - last.maxY) < 128,
+           abs(rect.minX - last.minX) < 128,
+           abs(rect.maxX - last.maxX) < 128 {
+            return
+        }
+        syncMountedAttachments(updatesExisting: false)
+    }
+
+    private func syncMountedAttachments(updatesExisting: Bool) {
+        lastSyncedVisibleRect = visibleRect
+        let activeBoxes: [RichAttachmentRunBox]
+        if let visibleRect {
+            if visibleRect.isNull || visibleRect.isEmpty {
+                activeBoxes = []
+            } else {
+                let keepRect = visibleRect.insetBy(
+                    dx: -visibleRect.width * 0.5,
+                    dy: -visibleRect.height * 0.75
+                )
+                activeBoxes = allRunBoxes.filter {
+                    $0.contentFrame.intersects(keepRect) || $0.frame.intersects(keepRect)
+                }
+            }
+        } else {
+            activeBoxes = allRunBoxes
+        }
+
+        let requiredIDs = Set(activeBoxes.map(\.id))
         let removedIDs = mounted.keys.filter { !requiredIDs.contains($0) }
         removedIDs.forEach(unmount)
 
-        for runBox in runBoxes {
+        for runBox in activeBoxes {
             let element = runBox.element
             if let current = mounted[element.id],
                current.reuseIdentifier == element.reuseIdentifier {
-                element.provider.updateView(current.view)
+                guard updatesExisting else { continue }
+                if (current.provider as AnyObject) !== (element.provider as AnyObject) {
+                    element.provider.updateView(current.view)
+                }
                 current.view.frame = runBox.contentFrame.integral
                 if current.view.superview !== hostView {
                     hostView?.addSubview(current.view)
@@ -42,6 +88,9 @@ final class RichAttachmentManager {
             unmount(element.id)
             let view = reusePool?.dequeue(reuseIdentifier: element.reuseIdentifier) ?? element.provider.makeView()
             element.provider.updateView(view)
+            if !tableImages.isEmpty, let table = view as? RichTableView {
+                table.canvas?.updateImages(tableImages)
+            }
             view.frame = runBox.contentFrame.integral
             hostView?.addSubview(view)
             mounted[element.id] = MountedAttachment(
@@ -53,6 +102,7 @@ final class RichAttachmentManager {
     }
 
     func updateTableImages(_ images: [String: UIImage]) {
+        tableImages = images
         for item in mounted.values {
             (item.view as? RichTableView)?.canvas?.updateImages(images)
         }
@@ -62,6 +112,10 @@ final class RichAttachmentManager {
 
     func prepareForReuse() {
         updateOwnerViewController()
+        allRunBoxes.removeAll()
+        visibleRect = nil
+        lastSyncedVisibleRect = nil
+        tableImages.removeAll()
         let ids = Array(mounted.keys)
         ids.forEach(unmount)
     }

@@ -1,5 +1,15 @@
 import UIKit
 
+struct RichSelectionHighlightRect: Equatable {
+    let rect: CGRect
+    let cornerRadius: CGFloat
+
+    init(_ rect: CGRect, cornerRadius: CGFloat = 1.5) {
+        self.rect = rect
+        self.cornerRadius = cornerRadius
+    }
+}
+
 final class RichSelectionHighlightView: UIView {
     override class var layerClass: AnyClass { CAShapeLayer.self }
 
@@ -13,13 +23,13 @@ final class RichSelectionHighlightView: UIView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
-    func update(rects: [CGRect]) {
+    func update(rects: [RichSelectionHighlightRect]) {
         let scale = window?.screen.scale ?? UIScreen.main.scale
         let path = UIBezierPath()
-        for rect in rects {
-            let pixels = rect.applying(CGAffineTransform(scaleX: scale, y: scale)).integral
+        for item in rects {
+            let pixels = item.rect.applying(CGAffineTransform(scaleX: scale, y: scale)).integral
             let aligned = pixels.applying(CGAffineTransform(scaleX: 1 / scale, y: 1 / scale))
-            path.append(UIBezierPath(roundedRect: aligned, cornerRadius: 1.5))
+            path.append(UIBezierPath(roundedRect: aligned, cornerRadius: item.cornerRadius))
         }
         (layer as? CAShapeLayer)?.path = path.cgPath
     }

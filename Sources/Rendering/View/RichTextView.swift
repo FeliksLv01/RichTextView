@@ -399,6 +399,7 @@ public final class RichTextView: UIView, RichRenderLayerDelegate {
     /// Pass `.null` when fully offscreen to release viewport tiles, or nil for Core Animation tiling.
     public func updateVisibleRect(_ rect: CGRect?) {
         renderLayer.updateVisibleRect(rect)
+        attachmentManager.updateVisibleRect(rect)
     }
 
     public func clearTextSelection() {

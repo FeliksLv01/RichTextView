@@ -127,6 +127,7 @@ public final class RichTextLayoutEngine: @unchecked Sendable {
             runBoxes: state.runBoxes,
             lines: state.lines,
             codeBlockTextByID: state.codeBlockTextByID,
+            codeBlockSelectionBoxes: state.codeBlockSelectionBoxes,
             snapshot: snapshot
         )
     }
@@ -174,6 +175,7 @@ public final class RichTextLayoutEngine: @unchecked Sendable {
         let originalX = state.originX
         let originalWidth = state.width
         let decorationStartY = state.cursorY
+        let startRunCount = state.runBoxes.count
         state.cursorY += max(0, container.contentInsets.top)
         state.originX += max(0, container.contentInsets.left)
         state.width = max(0, state.width - max(0, container.contentInsets.left) - max(0, container.contentInsets.right))
@@ -214,6 +216,68 @@ public final class RichTextLayoutEngine: @unchecked Sendable {
             startY: decorationStartY,
             endY: decorationEndY,
             state: &state
+        )
+        if let code = container.codeBlockText,
+           let selectionBox = makeCodeBlockSelectionBox(
+               container: container,
+               code: code,
+               runs: state.runBoxes[startRunCount...],
+               fallbackFrame: CGRect(
+                   x: originalX,
+                   y: decorationStartY,
+                   width: originalWidth,
+                   height: max(0, decorationEndY - decorationStartY)
+               )
+           ) {
+            state.codeBlockSelectionBoxes.append(selectionBox)
+        }
+    }
+
+    private func makeCodeBlockSelectionBox(
+        container: RichContainerElement,
+        code: String,
+        runs: ArraySlice<RichRunBox>,
+        fallbackFrame: CGRect
+    ) -> RichCodeBlockSelectionBox? {
+        var minLocation = Int.max
+        var maxLocation = 0
+        var providerAttachment: (frame: CGRect, cornerRadius: CGFloat)?
+        for run in runs {
+            if let text = run as? RichTextRunBox, text.isSelectable, text.globalRange.length > 0 {
+                minLocation = min(minLocation, text.globalRange.location)
+                maxLocation = max(maxLocation, NSMaxRange(text.globalRange))
+            } else if let attachment = run as? RichAttachmentRunBox, attachment.globalRange.length > 0 {
+                minLocation = min(minLocation, attachment.globalRange.location)
+                maxLocation = max(maxLocation, NSMaxRange(attachment.globalRange))
+                if let provider = attachment.element.provider as? RichCodeBlockViewProvider {
+                    providerAttachment = (attachment.contentFrame, provider.cornerRadius)
+                }
+            }
+        }
+        guard maxLocation > minLocation else { return nil }
+        let frame: CGRect
+        let cornerRadius: CGFloat
+        if let providerAttachment {
+            frame = providerAttachment.frame
+            cornerRadius = providerAttachment.cornerRadius
+        } else {
+            frame = fallbackFrame
+            switch container.decoration {
+            case let .borderedBackground(_, radius, _, _),
+                 let .background(_, radius),
+                 let .topRoundedBackground(_, radius):
+                cornerRadius = radius
+            default:
+                cornerRadius = 10
+            }
+        }
+        guard !frame.isEmpty else { return nil }
+        return RichCodeBlockSelectionBox(
+            id: container.id,
+            frame: frame,
+            cornerRadius: cornerRadius,
+            globalRange: NSRange(location: minLocation, length: maxLocation - minLocation),
+            copyText: code
         )
     }
 
@@ -616,6 +680,7 @@ public final class RichTextLayoutEngine: @unchecked Sendable {
         var cursorY: CGFloat = 0
         var maximumWidth: CGFloat = 0
         var codeBlockTextByID: [String: String] = [:]
+        var codeBlockSelectionBoxes: [RichCodeBlockSelectionBox] = []
         var globalTextLocation = 0
         var isSelectable = true
         var runBoxes: [RichRunBox] = []
@@ -742,6 +807,7 @@ extension RichTextLayoutEngine {
         private struct Boundary {
             let runs: Int
             let lines: Int
+            let codeBlocks: Int
             let y: CGFloat
             let maximumWidth: CGFloat
             let textLocation: Int
@@ -786,6 +852,7 @@ extension RichTextLayoutEngine {
                     let boundary = boundaries[start - 1]
                     state.runBoxes = Array(previous.runBoxes.prefix(boundary.runs))
                     state.lines = Array(previous.lines.prefix(boundary.lines))
+                    state.codeBlockSelectionBoxes = Array(previous.codeBlockSelectionBoxes.prefix(boundary.codeBlocks))
                     state.cursorY = boundary.y
                     state.maximumWidth = boundary.maximumWidth
                     state.globalTextLocation = boundary.textLocation
@@ -797,6 +864,7 @@ extension RichTextLayoutEngine {
                 engine.layoutBlock(child, state: &state)
                 state.flushInline(using: engine)
                 boundaries.append(Boundary(runs: state.runBoxes.count, lines: state.lines.count,
+                    codeBlocks: state.codeBlockSelectionBoxes.count,
                     y: state.cursorY, maximumWidth: state.maximumWidth,
                     textLocation: state.globalTextLocation, code: state.codeBlockTextByID))
                 code.merge(state.codeBlockTextByID) { _, new in new }
@@ -804,7 +872,8 @@ extension RichTextLayoutEngine {
             }
             let result = RichTextLayout(rootElementID: root.id, constrainedSize: size,
                 contentSize: CGSize(width: ceil(state.maximumWidth), height: ceil(state.cursorY)),
-                runBoxes: state.runBoxes, lines: state.lines, codeBlockTextByID: code, snapshot: snapshot)
+                runBoxes: state.runBoxes, lines: state.lines, codeBlockTextByID: code,
+                codeBlockSelectionBoxes: state.codeBlockSelectionBoxes, snapshot: snapshot)
             previous = result
             traits = UITraitCollection.current
             return result
