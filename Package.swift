@@ -13,7 +13,7 @@ let package = Package(
         .library(name: "RichTextViewMarkdown", targets: ["RichTextViewMarkdown"])
     ],
     dependencies: [
-        .package(url: "https://github.com/FeliksLv01/SyntaxHighlightKit.git", .upToNextMinor(from: "0.1.3")),
+        .package(url: "https://github.com/FeliksLv01/SyntaxHighlightKit.git", .upToNextMinor(from: "0.2.0")),
         .package(url: "https://github.com/FeliksLv01/MarkdownSyntax.git", .upToNextMinor(from: "0.2.2"))
     ],
     targets: [

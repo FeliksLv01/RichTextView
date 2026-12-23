@@ -21,7 +21,7 @@ final class RichSyntaxHighlighter: RichCodeBlockHighlighter, @unchecked Sendable
 
     private let queue = DispatchQueue(label: "io.github.felikslv01.rich-text-view.highlighting")
     // Share compiled grammars. Streaming sessions and rendered blocks belong to each renderer.
-    private static let engine = try? NativeHighlighter()
+    private static let highlighter = try? SyntaxHighlighter()
     private let limit: Int
     private var cache: [Key: Entry] = [:]
     private var counter: UInt64 = 0
@@ -37,7 +37,7 @@ final class RichSyntaxHighlighter: RichCodeBlockHighlighter, @unchecked Sendable
         ) { [weak self] _ in
             self?.queue.async { [weak self] in
                 self?.cache.removeAll()
-                Self.engine?.clearCache()
+                Self.highlighter?.clearCache()
             }
         }
     }
@@ -56,7 +56,7 @@ final class RichSyntaxHighlighter: RichCodeBlockHighlighter, @unchecked Sendable
         if identifier == "swiftlang" { identifier = "swift" }
         if identifier == "python3" { identifier = "python" }
         return queue.sync {
-            guard let engine = Self.engine, let name = engine.canonicalLanguage(identifier), let palette else {
+            guard let highlighter = Self.highlighter, let name = highlighter.canonicalLanguage(identifier), let palette else {
                 cache[.stream(nodeID)] = nil
                 return nil
             }
@@ -81,7 +81,7 @@ final class RichSyntaxHighlighter: RichCodeBlockHighlighter, @unchecked Sendable
                     stream = active.session
                 } else {
                     chunk = code
-                    stream = HighlightStream(engine: engine, language: name)
+                    stream = highlighter.makeStream(language: name)
                 }
                 text = try? stream?.appendAttributedString(chunk, palette: palette, font: font)
             } else {
@@ -90,7 +90,7 @@ final class RichSyntaxHighlighter: RichCodeBlockHighlighter, @unchecked Sendable
                     return previous.block
                 }
                 stream = nil
-                text = try? engine.attributedString(for: code, language: name, palette: palette, font: font)
+                text = try? highlighter.attributedString(for: code, language: name, palette: palette, font: font)
             }
 
             guard let text, text.string.utf8.elementsEqual(code.utf8) else {
