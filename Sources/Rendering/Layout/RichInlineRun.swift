@@ -36,12 +36,33 @@ final class RichInlineImageAttachment: Sendable {
     }
 }
 
-final class RichInlineTextBadge: @unchecked Sendable {
-    private let attributedText: NSAttributedString
-    private let originThreadID = UInt(bitPattern: pthread_self())
-    private let originLine: CTLine
+final class ExclusiveCoreTextPool<Value>: @unchecked Sendable {
     private let lock = NSLock()
-    private var secondaryLine: (threadID: UInt, line: CTLine)?
+    private var idle: [Value]
+    private let maxIdle: Int
+    private let makeValue: () -> Value
+
+    init(initial: Value, maxIdle: Int = 2, makeValue: @escaping () -> Value) {
+        self.idle = [initial]
+        self.maxIdle = max(1, maxIdle)
+        self.makeValue = makeValue
+    }
+
+    func withValue<R>(_ body: (Value) throws -> R) rethrows -> R {
+        let value = lock.withLock { idle.popLast() } ?? makeValue()
+        defer {
+            lock.withLock {
+                if idle.count < maxIdle {
+                    idle.append(value)
+                }
+            }
+        }
+        return try body(value)
+    }
+}
+
+final class RichInlineTextBadge: @unchecked Sendable {
+    private let linePool: ExclusiveCoreTextPool<CTLine>
 
     let backgroundColor: RichColor
     let contentInsets: RichEdgeInsets
@@ -74,12 +95,15 @@ final class RichInlineTextBadge: @unchecked Sendable {
         self.cornerRadius = max(0, cornerRadius)
         self.borderColor = borderColor
         self.borderWidth = max(0, borderWidth)
-        self.attributedText = mutableText.copy() as! NSAttributedString
-        originLine = CTLineCreateWithAttributedString(self.attributedText)
+        let copiedText = mutableText.copy() as! NSAttributedString
+        let initialLine = CTLineCreateWithAttributedString(copiedText)
+        linePool = ExclusiveCoreTextPool(initial: initialLine) {
+            CTLineCreateWithAttributedString(copiedText)
+        }
         var ascent: CGFloat = 0
         var descent: CGFloat = 0
         var leading: CGFloat = 0
-        let width = CGFloat(CTLineGetTypographicBounds(originLine, &ascent, &descent, &leading))
+        let width = CGFloat(CTLineGetTypographicBounds(initialLine, &ascent, &descent, &leading))
         textDescent = descent
         let naturalAscent = ascent + leading + contentInsets.top + outerInsets.top
         let naturalDescent = descent + contentInsets.bottom + outerInsets.bottom
@@ -91,16 +115,8 @@ final class RichInlineTextBadge: @unchecked Sendable {
         )
     }
 
-    func lineForCurrentThread() -> CTLine {
-        let threadID = UInt(bitPattern: pthread_self())
-        if threadID == originThreadID { return originLine }
-        if let cached = lock.withLock({ secondaryLine?.threadID == threadID ? secondaryLine?.line : nil }) {
-            return cached
-        }
-
-        let line = CTLineCreateWithAttributedString(attributedText)
-        lock.withLock { secondaryLine = (threadID, line) }
-        return line
+    func withLine<R>(_ body: (CTLine) throws -> R) rethrows -> R {
+        try linePool.withValue(body)
     }
 }
 

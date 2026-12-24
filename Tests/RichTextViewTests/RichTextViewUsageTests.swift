@@ -706,7 +706,7 @@ final class RichTextViewUsageTests: XCTestCase {
         func sampleWorkerLines() async -> [ObjectIdentifier] {
             await withCheckedContinuation { continuation in
                 RichDisplayWorker.shared.async {
-                    continuation.resume(returning: layout.linesForCurrentThread().map(ObjectIdentifier.init))
+                    continuation.resume(returning: layout.withLines { $0.map(ObjectIdentifier.init) })
                 }
             }
         }

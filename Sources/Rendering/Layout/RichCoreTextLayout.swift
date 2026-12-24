@@ -18,13 +18,7 @@ final class RichCoreTextLayout: @unchecked Sendable {
     let size: CGSize
     let lines: [LineFragment]
 
-    private let constrainedWidth: CGFloat
-    private let maximumNumberOfLines: Int
-    private let lineBreakMode: NSLineBreakMode
-    private let originThreadID = UInt(bitPattern: pthread_self())
-    private let originLines: [CTLine]
-    private let lock = NSLock()
-    private var secondaryLines: (threadID: UInt, lines: [CTLine])?
+    private let linePool: ExclusiveCoreTextPool<[CTLine]>
 
     private typealias DrawingLine = (fragment: LineFragment, line: CTLine)
 
@@ -49,17 +43,20 @@ final class RichCoreTextLayout: @unchecked Sendable {
         lineBreakMode: NSLineBreakMode = .byWordWrapping
     ) {
         guard attributedText.length > 0, constrainedWidth > 0 else { return nil }
-        self.attributedText = attributedText.copy() as! NSAttributedString
-        self.constrainedWidth = constrainedWidth
-        self.maximumNumberOfLines = maximumNumberOfLines
-        self.lineBreakMode = lineBreakMode
+        let text = attributedText.copy() as! NSAttributedString
+        self.attributedText = text
         let width = Self.layoutWidth(constrainedWidth, lineBreakMode)
         let typeset = Self.typeset(
-            self.attributedText, width: width,
+            text, width: width,
             maximumNumberOfLines: maximumNumberOfLines, lineBreakMode: lineBreakMode
         )
         let visibleLines = typeset.visibleLines
-        originLines = visibleLines
+        linePool = ExclusiveCoreTextPool(initial: visibleLines) {
+            Self.typeset(
+                text, width: width,
+                maximumNumberOfLines: maximumNumberOfLines, lineBreakMode: lineBreakMode
+            ).visibleLines
+        }
 
         let visibleHeight = ceil(typeset.ordered.map { raw in
             var descent: CGFloat = 0
@@ -91,19 +88,8 @@ final class RichCoreTextLayout: @unchecked Sendable {
         size = CGSize(width: min(width, ceil(measuredWidth)), height: visibleHeight)
     }
 
-    func linesForCurrentThread() -> [CTLine] {
-        let threadID = UInt(bitPattern: pthread_self())
-        if threadID == originThreadID { return originLines }
-        if let cached = lock.withLock({ secondaryLines?.threadID == threadID ? secondaryLines?.lines : nil }) {
-            return cached
-        }
-
-        let lines = Self.typeset(
-            attributedText, width: Self.layoutWidth(constrainedWidth, lineBreakMode),
-            maximumNumberOfLines: maximumNumberOfLines, lineBreakMode: lineBreakMode
-        ).visibleLines
-        lock.withLock { secondaryLines = (threadID, lines) }
-        return lines
+    func withLines<R>(_ body: ([CTLine]) throws -> R) rethrows -> R {
+        try linePool.withValue(body)
     }
 
     private static func layoutWidth(_ constrainedWidth: CGFloat, _ lineBreakMode: NSLineBreakMode) -> CGFloat {
@@ -172,17 +158,18 @@ final class RichCoreTextLayout: @unchecked Sendable {
         let visibleRect = CGRect(x: clip.minX, y: size.height - clip.maxY, width: clip.width, height: clip.height)
         let visibleIndices = lines.indices.filter { lines[$0].frame.intersects(visibleRect) }
         guard !visibleIndices.isEmpty else { return }
-        let ctLines = linesForCurrentThread()
-        let visibleLines = visibleIndices.map { (lines[$0], ctLines[$0]) }
-        drawRunBackgrounds(in: context, lines: visibleLines, isCancelled: isCancelled)
-        for (line, ctLine) in visibleLines {
-            guard !isCancelled() else { break }
-            context.textPosition = line.coreTextOrigin
-            CTLineDraw(ctLine, context)
+        withLines { ctLines in
+            let visibleLines = visibleIndices.map { (lines[$0], ctLines[$0]) }
+            drawRunBackgrounds(in: context, lines: visibleLines, isCancelled: isCancelled)
+            for (line, ctLine) in visibleLines {
+                guard !isCancelled() else { break }
+                context.textPosition = line.coreTextOrigin
+                CTLineDraw(ctLine, context)
+            }
+            drawLatex(in: context, lines: visibleLines, isCancelled: isCancelled)
+            drawInlineTextBadges(in: context, lines: visibleLines, isCancelled: isCancelled)
+            drawInlineImages(in: context, lines: visibleLines, imageResolver: imageResolver, isCancelled: isCancelled)
         }
-        drawLatex(in: context, lines: visibleLines, isCancelled: isCancelled)
-        drawInlineTextBadges(in: context, lines: visibleLines, isCancelled: isCancelled)
-        drawInlineImages(in: context, lines: visibleLines, imageResolver: imageResolver, isCancelled: isCancelled)
     }
 
     func characterRange(at point: CGPoint) -> NSRange? {
@@ -216,7 +203,7 @@ final class RichCoreTextLayout: @unchecked Sendable {
         let line = lines[index]
         let bounds = visibleLineRange(for: line)
         let relative = CGPoint(x: max(0, point.x - line.frame.minX), y: 0)
-        let position = CTLineGetStringIndexForPosition(linesForCurrentThread()[index], relative)
+        let position = withLines { CTLineGetStringIndexForPosition($0[index], relative) }
         guard position != kCFNotFound else { return NSMaxRange(bounds) }
         let sourceIndex = line.stringIndexOffset + position
         return min(NSMaxRange(bounds), max(bounds.location, sourceIndex))
@@ -279,28 +266,29 @@ final class RichCoreTextLayout: @unchecked Sendable {
     func selectionRects(for range: NSRange) -> [CGRect] {
         let matchingIndices = lines.indices.filter { NSIntersectionRange(range, lines[$0].range).length > 0 }
         guard !matchingIndices.isEmpty else { return [] }
-        let ctLines = linesForCurrentThread()
-        return matchingIndices.compactMap { index in
-            let line = lines[index]
-            let ctLine = ctLines[index]
-            let intersection = NSIntersectionRange(range, line.range)
-            guard intersection.length > 0 else { return nil }
-            let start = CGFloat(CTLineGetOffsetForStringIndex(
-                ctLine,
-                intersection.location - line.stringIndexOffset,
-                nil
-            ))
-            let end = CGFloat(CTLineGetOffsetForStringIndex(
-                ctLine,
-                NSMaxRange(intersection) - line.stringIndexOffset,
-                nil
-            ))
-            return CGRect(
-                x: line.frame.minX + min(start, end),
-                y: line.frame.minY,
-                width: max(1, abs(end - start)),
-                height: max(1, line.frame.height)
-            )
+        return withLines { ctLines in
+            matchingIndices.compactMap { index in
+                let line = lines[index]
+                let ctLine = ctLines[index]
+                let intersection = NSIntersectionRange(range, line.range)
+                guard intersection.length > 0 else { return nil }
+                let start = CGFloat(CTLineGetOffsetForStringIndex(
+                    ctLine,
+                    intersection.location - line.stringIndexOffset,
+                    nil
+                ))
+                let end = CGFloat(CTLineGetOffsetForStringIndex(
+                    ctLine,
+                    NSMaxRange(intersection) - line.stringIndexOffset,
+                    nil
+                ))
+                return CGRect(
+                    x: line.frame.minX + min(start, end),
+                    y: line.frame.minY,
+                    width: max(1, abs(end - start)),
+                    height: max(1, line.frame.height)
+                )
+            }
         }
     }
 
@@ -308,107 +296,109 @@ final class RichCoreTextLayout: @unchecked Sendable {
     func interactiveRects(for range: NSRange) -> [CGRect] {
         let matchingIndices = lines.indices.filter { NSIntersectionRange(lines[$0].range, range).length > 0 }
         guard !matchingIndices.isEmpty else { return [] }
-        let ctLines = linesForCurrentThread()
-        var rects: [CGRect] = []
-        for index in matchingIndices {
-            let line = lines[index]
-            let ctLine = ctLines[index]
-            let runs = CTLineGetGlyphRuns(ctLine) as? [CTRun] ?? []
-            let spans = runs.compactMap { run -> CGRect? in
-                let attributes = CTRunGetAttributes(run) as NSDictionary
-                guard attributes[RichCoreTextAttribute.truncationToken] == nil else { return nil }
-                let indices = CTRunGetStringRange(run)
-                let source = NSRange(location: indices.location + line.stringIndexOffset, length: indices.length)
-                let overlap = NSIntersectionRange(source, range)
-                guard overlap.length > 0, CTRunGetGlyphCount(run) > 0 else { return nil }
+        return withLines { ctLines in
+            var rects: [CGRect] = []
+            for index in matchingIndices {
+                let line = lines[index]
+                let ctLine = ctLines[index]
+                let runs = CTLineGetGlyphRuns(ctLine) as? [CTRun] ?? []
+                let spans = runs.compactMap { run -> CGRect? in
+                    let attributes = CTRunGetAttributes(run) as NSDictionary
+                    guard attributes[RichCoreTextAttribute.truncationToken] == nil else { return nil }
+                    let indices = CTRunGetStringRange(run)
+                    let source = NSRange(location: indices.location + line.stringIndexOffset, length: indices.length)
+                    let overlap = NSIntersectionRange(source, range)
+                    guard overlap.length > 0, CTRunGetGlyphCount(run) > 0 else { return nil }
 
-                var position = CGPoint.zero
-                CTRunGetPositions(run, CFRange(location: 0, length: 1), &position)
-                let left = position.x
-                let right = left + CGFloat(CTRunGetTypographicBounds(run, CFRange(), nil, nil, nil))
-                guard right > left else { return nil }
-                let isRTL = CTRunGetStatus(run).contains(.rightToLeft)
-                func offset(at index: Int) -> CGFloat {
-                    if index == source.location { return isRTL ? right : left }
-                    if index == NSMaxRange(source) { return isRTL ? left : right }
-                    var secondary: CGFloat = 0
-                    let primary = CTLineGetOffsetForStringIndex(ctLine, index - line.stringIndexOffset, &secondary)
-                    return (left...right).contains(primary) ? primary : min(right, max(left, secondary))
+                    var position = CGPoint.zero
+                    CTRunGetPositions(run, CFRange(location: 0, length: 1), &position)
+                    let left = position.x
+                    let right = left + CGFloat(CTRunGetTypographicBounds(run, CFRange(), nil, nil, nil))
+                    guard right > left else { return nil }
+                    let isRTL = CTRunGetStatus(run).contains(.rightToLeft)
+                    func offset(at index: Int) -> CGFloat {
+                        if index == source.location { return isRTL ? right : left }
+                        if index == NSMaxRange(source) { return isRTL ? left : right }
+                        var secondary: CGFloat = 0
+                        let primary = CTLineGetOffsetForStringIndex(ctLine, index - line.stringIndexOffset, &secondary)
+                        return (left...right).contains(primary) ? primary : min(right, max(left, secondary))
+                    }
+
+                    let start = offset(at: overlap.location)
+                    let end = offset(at: NSMaxRange(overlap))
+                    let rect = CGRect(x: line.frame.minX + min(start, end), y: line.frame.minY,
+                                      width: abs(end - start), height: line.frame.height)
+                        .intersection(CGRect(origin: .zero, size: size))
+                    return rect.isEmpty ? nil : rect
+                }.sorted { $0.minX < $1.minX }
+
+                var merged: CGRect?
+                for span in spans {
+                    if let previous = merged, span.minX <= previous.maxX + 0.001 {
+                        merged = previous.union(span)
+                    } else {
+                        if let merged { rects.append(merged) }
+                        merged = span
+                    }
                 }
-
-                let start = offset(at: overlap.location)
-                let end = offset(at: NSMaxRange(overlap))
-                let rect = CGRect(x: line.frame.minX + min(start, end), y: line.frame.minY,
-                                  width: abs(end - start), height: line.frame.height)
-                    .intersection(CGRect(origin: .zero, size: size))
-                return rect.isEmpty ? nil : rect
-            }.sorted { $0.minX < $1.minX }
-
-            var merged: CGRect?
-            for span in spans {
-                if let previous = merged, span.minX <= previous.maxX + 0.001 {
-                    merged = previous.union(span)
-                } else {
-                    if let merged { rects.append(merged) }
-                    merged = span
-                }
+                if let merged { rects.append(merged) }
             }
-            if let merged { rects.append(merged) }
+            return rects
         }
-        return rects
     }
 
     func inlineRunRect(at location: Int) -> CGRect? {
         let matchingIndices = lines.indices.filter { NSLocationInRange(location, lines[$0].range) }
         guard !matchingIndices.isEmpty else { return nil }
-        let ctLines = linesForCurrentThread()
-        for index in matchingIndices {
-            let line = lines[index]
-            let ctLine = ctLines[index]
-            let runs = CTLineGetGlyphRuns(ctLine) as? [CTRun] ?? []
-            for run in runs {
-                let runRange = CTRunGetStringRange(run)
-                let sourceRange = NSRange(
-                    location: line.stringIndexOffset + runRange.location,
-                    length: runRange.length
-                )
-                guard NSLocationInRange(location, sourceRange) else {
-                    continue
-                }
-                var lineAscent: CGFloat = 0
-                var lineDescent: CGFloat = 0
-                var lineLeading: CGFloat = 0
-                CTLineGetTypographicBounds(
-                    ctLine,
-                    &lineAscent,
-                    &lineDescent,
-                    &lineLeading
-                )
-                var runAscent: CGFloat = 0
-                var runDescent: CGFloat = 0
-                let width = CGFloat(CTRunGetTypographicBounds(
-                    run,
-                    CFRange(location: 0, length: 0),
-                    &runAscent,
-                    &runDescent,
-                    nil
-                ))
-                let x = line.frame.minX + CGFloat(
-                    CTLineGetOffsetForStringIndex(
-                        ctLine,
-                        runRange.location,
-                        nil
+        return withLines { ctLines in
+            for index in matchingIndices {
+                let line = lines[index]
+                let ctLine = ctLines[index]
+                let runs = CTLineGetGlyphRuns(ctLine) as? [CTRun] ?? []
+                for run in runs {
+                    let runRange = CTRunGetStringRange(run)
+                    let sourceRange = NSRange(
+                        location: line.stringIndexOffset + runRange.location,
+                        length: runRange.length
                     )
-                )
-                return CGRect(
-                    x: x,
-                    y: line.frame.minY + lineAscent - runAscent,
-                    width: width,
-                    height: runAscent + runDescent
-                )
+                    guard NSLocationInRange(location, sourceRange) else {
+                        continue
+                    }
+                    var lineAscent: CGFloat = 0
+                    var lineDescent: CGFloat = 0
+                    var lineLeading: CGFloat = 0
+                    CTLineGetTypographicBounds(
+                        ctLine,
+                        &lineAscent,
+                        &lineDescent,
+                        &lineLeading
+                    )
+                    var runAscent: CGFloat = 0
+                    var runDescent: CGFloat = 0
+                    let width = CGFloat(CTRunGetTypographicBounds(
+                        run,
+                        CFRange(location: 0, length: 0),
+                        &runAscent,
+                        &runDescent,
+                        nil
+                    ))
+                    let x = line.frame.minX + CGFloat(
+                        CTLineGetOffsetForStringIndex(
+                            ctLine,
+                            runRange.location,
+                            nil
+                        )
+                    )
+                    return CGRect(
+                        x: x,
+                        y: line.frame.minY + lineAscent - runAscent,
+                        width: width,
+                        height: runAscent + runDescent
+                    )
+                }
             }
+            return nil
         }
-        return nil
     }
 
     private func closestLineIndex(to point: CGPoint) -> Int? {
@@ -566,7 +556,7 @@ final class RichCoreTextLayout: @unchecked Sendable {
                     x: badgeRect.minX + badge.contentInsets.left,
                     y: badgeRect.minY + badge.contentInsets.bottom + badge.textDescent
                 )
-                CTLineDraw(badge.lineForCurrentThread(), context)
+                badge.withLine { CTLineDraw($0, context) }
             }
         }
     }

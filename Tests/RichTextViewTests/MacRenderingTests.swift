@@ -68,5 +68,45 @@ final class MacRenderingTests: XCTestCase {
         view.prepareForReuse()
         XCTAssertTrue(view.subviews.isEmpty)
     }
+
+    func testCoreTextLayoutReusesPreTypesetLinesAcrossThreadsAndIsolatesConcurrentUse() async throws {
+        let font = NSFont.systemFont(ofSize: 15)
+        let badge = RichInlineRunFactory.textBadge(
+            attributedText: NSAttributedString(string: "Tag", attributes: [.font: font, .backgroundColor: NSColor.systemYellow]),
+            contentInsets: .zero, outerInsets: .zero, cornerRadius: 2, baselineOffset: 0
+        )
+        let text = NSMutableAttributedString(attributedString: badge)
+        text.append(NSAttributedString(string: " hello\nsecond line with enough words to wrap and truncate",
+                                       attributes: [.font: font, .foregroundColor: NSColor.labelColor]))
+        let (layout, createdIDs) = try await Task.detached {
+            let layout = try XCTUnwrap(RichCoreTextLayout(
+                attributedText: text, constrainedWidth: 110, maximumNumberOfLines: 2, lineBreakMode: .byTruncatingTail
+            ))
+            let badgeAttr = try XCTUnwrap(layout.attributedText.attribute(
+                RichCoreTextAttribute.inlineTextBadge, at: 0, effectiveRange: nil
+            ) as? RichInlineTextBadge)
+            let ids = layout.withLines { $0.map(ObjectIdentifier.init) } + [badgeAttr.withLine(ObjectIdentifier.init)]
+            return (layout, ids)
+        }.value
+
+        let badgeAttr = try XCTUnwrap(layout.attributedText.attribute(
+            RichCoreTextAttribute.inlineTextBadge, at: 0, effectiveRange: nil
+        ) as? RichInlineTextBadge)
+        let mainIDs = layout.withLines { $0.map(ObjectIdentifier.init) } + [badgeAttr.withLine(ObjectIdentifier.init)]
+        XCTAssertEqual(mainIDs, createdIDs, "Main thread draw should reuse background-typeset CTLine instances")
+
+        let concurrentIsolated = expectation(description: "Concurrent access gets isolated CTLine instances")
+        layout.withLines { heldLines in
+            badgeAttr.withLine { heldBadge in
+                let held = Set(heldLines.map(ObjectIdentifier.init) + [ObjectIdentifier(heldBadge)])
+                Thread.detachNewThread {
+                    defer { concurrentIsolated.fulfill() }
+                    let other = Set(layout.withLines { $0.map(ObjectIdentifier.init) } + [badgeAttr.withLine(ObjectIdentifier.init)])
+                    XCTAssertTrue(held.isDisjoint(with: other))
+                }
+                wait(for: [concurrentIsolated], timeout: 5)
+            }
+        }
+    }
 }
 #endif
