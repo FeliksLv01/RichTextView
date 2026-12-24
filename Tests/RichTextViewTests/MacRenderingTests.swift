@@ -108,5 +108,17 @@ final class MacRenderingTests: XCTestCase {
             }
         }
     }
+
+    func testAsyncBitmapRenderPopulatesLayerAndReuseClearsContents() async throws {
+        let view = RichTextView(frame: CGRect(x: 0, y: 0, width: 220, height: 60))
+        view.text = "Async macOS rendering"
+        view.layoutSubtreeIfNeeded()
+        for _ in 0..<40 where view.layer?.sublayers?.first?.contents == nil {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertNotNil(view.layer?.sublayers?.first?.contents)
+        view.prepareForReuse()
+        XCTAssertNil(view.layer?.sublayers?.first?.contents)
+    }
 }
 #endif

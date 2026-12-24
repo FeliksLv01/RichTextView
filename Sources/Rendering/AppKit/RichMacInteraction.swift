@@ -7,13 +7,13 @@ public class RichInteractionView: NSView, NSMenuItemValidation {
         didSet {
             guard oldValue !== textLayout else { return }
             press = nil
-            window?.invalidateCursorRects(for: self)
+            if managesCursorRects { window?.invalidateCursorRects(for: self) }
             if let previous = currentSelection,
                oldValue?.rootElementID == textLayout?.rootElementID,
                let next = textLayout?.selection(in: previous.globalRange),
                next.value == previous {
                 highlightRects = next.rects
-                needsDisplay = true
+                selectionHighlightsDidChange()
             } else {
                 clearSelection()
             }
@@ -27,10 +27,17 @@ public class RichInteractionView: NSView, NSMenuItemValidation {
     public var selectionMenuActions: ((RichSelection) -> [RichSelectionMenuAction])?
     public private(set) var currentSelection: RichSelection?
     public var initialSelectionPolicy: RichInitialSelectionPolicy = .word
+    /// Set to false when an enclosing scroll container manages cursor updates to avoid per-frame cursor-rect rebuilds.
+    public var managesCursorRects = true {
+        didSet {
+            guard oldValue != managesCursorRects else { return }
+            window?.invalidateCursorRects(for: self)
+        }
+    }
     public var isTextSelectionEnabled = false {
         didSet {
             if !isTextSelectionEnabled { clearSelection() }
-            window?.invalidateCursorRects(for: self)
+            if managesCursorRects { window?.invalidateCursorRects(for: self) }
         }
     }
     /// Disables all copy paths, including code blocks and links, without disabling taps.
@@ -41,7 +48,7 @@ public class RichInteractionView: NSView, NSMenuItemValidation {
                 clearSelection()
                 if window?.firstResponder === self { window?.makeFirstResponder(nil) }
             }
-            window?.invalidateCursorRects(for: self)
+            if managesCursorRects { window?.invalidateCursorRects(for: self) }
             (self as? RichTextView)?.updateAttachmentCopyPolicy()
         }
     }
@@ -64,7 +71,7 @@ public class RichInteractionView: NSView, NSMenuItemValidation {
     }
 
     private var press: Press?
-    private var highlightRects: [CGRect] = []
+    internal var highlightRects: [CGRect] = []
 
     public override var isFlipped: Bool { true }
     public override var acceptsFirstResponder: Bool { canSelect }
@@ -77,7 +84,7 @@ public class RichInteractionView: NSView, NSMenuItemValidation {
 
     public override func resetCursorRects() {
         super.resetCursorRects()
-        guard let layout = textLayout else { return }
+        guard managesCursorRects, let layout = textLayout else { return }
         if canSelect {
             for run in layout.textRunBoxes where run.isSelectable {
                 addCursorRect(run.frame, cursor: .iBeam)
@@ -86,6 +93,15 @@ public class RichInteractionView: NSView, NSMenuItemValidation {
         for region in layout.interactiveRegions {
             for rect in region.rects { addCursorRect(rect, cursor: .pointingHand) }
         }
+    }
+
+    public func cursor(at point: CGPoint) -> NSCursor? {
+        guard let layout = textLayout else { return nil }
+        if layout.interactiveRegion(at: point) != nil { return .pointingHand }
+        if canSelect, layout.textRunBoxes.contains(where: { $0.isSelectable && $0.frame.contains(point) }) {
+            return .iBeam
+        }
+        return nil
     }
 
     public func action(at point: CGPoint) -> RichAction? { textLayout?.interactiveRegion(at: point)?.action }
@@ -179,11 +195,15 @@ public class RichInteractionView: NSView, NSMenuItemValidation {
         guard next?.value != currentSelection else { return }
         currentSelection = next?.value
         highlightRects = next?.rects ?? []
-        needsDisplay = true
+        selectionHighlightsDidChange()
         selectionHandler?(currentSelection)
         if let view = self as? RichTextView {
             interactionDelegate?.richView(view, selectionDidChange: currentSelection)
         }
+    }
+
+    func selectionHighlightsDidChange() {
+        needsDisplay = true
     }
 
     func drawSelection(in context: CGContext) {
