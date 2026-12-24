@@ -1,3 +1,4 @@
+#if canImport(UIKit)
 import XCTest
 import MarkdownSyntax
 import UIKit
@@ -1150,3 +1151,4 @@ extension RichMarkdownParserTests {
         XCTAssertEqual(literal.append(source).document.plainText, final.plainText)
     }
 }
+#endif

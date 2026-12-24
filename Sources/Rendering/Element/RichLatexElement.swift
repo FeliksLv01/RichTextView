@@ -1,5 +1,9 @@
 import CoreText
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 
 public final class RichLatexElement: RichTextElement, @unchecked Sendable {
     public let latex: String
@@ -29,7 +33,7 @@ public final class RichLatexElement: RichTextElement, @unchecked Sendable {
 }
 
 public protocol RichFormulaLayout: AnyObject, Sendable {
-    init?(latex: String, pointSize: CGFloat, isBlock: Bool, color: UIColor)
+    init?(latex: String, pointSize: CGFloat, isBlock: Bool, color: RichColor)
     var size: CGSize { get }
     var ascent: CGFloat { get }
     var descent: CGFloat { get }
@@ -63,7 +67,7 @@ final class RichLatexRun: @unchecked Sendable {
         }
         return NSAttributedString(string: "\u{FFFC}", attributes: [
             kCTRunDelegateAttributeName as NSAttributedString.Key: delegate,
-            Self.attribute: self, .foregroundColor: UIColor.clear
+            Self.attribute: self, .foregroundColor: RichColor.clear
         ])
     }
 

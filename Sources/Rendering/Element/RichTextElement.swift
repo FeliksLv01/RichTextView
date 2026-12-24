@@ -1,4 +1,8 @@
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 
 public class RichTextElement: RichElement, @unchecked Sendable {
     public let attributedText: NSAttributedString
@@ -73,10 +77,10 @@ public final class RichAnchorElement: RichTextElement, RichActionElement, @unche
 
 public final class RichTextBadgeElement: RichElement, RichActionElement, @unchecked Sendable {
     public let attributedText: NSAttributedString
-    public let contentInsets: UIEdgeInsets
-    public let outerInsets: UIEdgeInsets
+    public let contentInsets: RichEdgeInsets
+    public let outerInsets: RichEdgeInsets
     public let cornerRadius: CGFloat
-    public let borderColor: UIColor?
+    public let borderColor: RichColor?
     public let borderWidth: CGFloat
     public let baselineOffset: CGFloat
     public var actionIdentifier: String { action?.legacyIdentifier ?? "" }
@@ -86,13 +90,13 @@ public final class RichTextBadgeElement: RichElement, RichActionElement, @unchec
     public convenience init(
         id: String,
         text: String,
-        font: UIFont,
-        foregroundColor: UIColor,
-        backgroundColor: UIColor,
-        contentInsets: UIEdgeInsets,
-        outerInsets: UIEdgeInsets = .zero,
+        font: RichFont,
+        foregroundColor: RichColor,
+        backgroundColor: RichColor,
+        contentInsets: RichEdgeInsets,
+        outerInsets: RichEdgeInsets = .zero,
         cornerRadius: CGFloat,
-        borderColor: UIColor? = nil,
+        borderColor: RichColor? = nil,
         borderWidth: CGFloat = 0,
         baselineOffset: CGFloat = 0,
         actionIdentifier: String,
@@ -118,13 +122,13 @@ public final class RichTextBadgeElement: RichElement, RichActionElement, @unchec
     public convenience init(
         id: String,
         text: String,
-        font: UIFont,
-        foregroundColor: UIColor,
-        backgroundColor: UIColor,
-        contentInsets: UIEdgeInsets,
-        outerInsets: UIEdgeInsets = .zero,
+        font: RichFont,
+        foregroundColor: RichColor,
+        backgroundColor: RichColor,
+        contentInsets: RichEdgeInsets,
+        outerInsets: RichEdgeInsets = .zero,
         cornerRadius: CGFloat,
-        borderColor: UIColor? = nil,
+        borderColor: RichColor? = nil,
         borderWidth: CGFloat = 0,
         baselineOffset: CGFloat = 0,
         action: RichAction?,
@@ -155,10 +159,10 @@ public final class RichTextBadgeElement: RichElement, RichActionElement, @unchec
     public convenience init(
         id: String,
         attributedText: NSAttributedString,
-        contentInsets: UIEdgeInsets,
-        outerInsets: UIEdgeInsets = .zero,
+        contentInsets: RichEdgeInsets,
+        outerInsets: RichEdgeInsets = .zero,
         cornerRadius: CGFloat,
-        borderColor: UIColor? = nil,
+        borderColor: RichColor? = nil,
         borderWidth: CGFloat = 0,
         baselineOffset: CGFloat = 0,
         actionIdentifier: String = "",
@@ -181,10 +185,10 @@ public final class RichTextBadgeElement: RichElement, RichActionElement, @unchec
     public init(
         id: String,
         attributedText: NSAttributedString,
-        contentInsets: UIEdgeInsets,
-        outerInsets: UIEdgeInsets = .zero,
+        contentInsets: RichEdgeInsets,
+        outerInsets: RichEdgeInsets = .zero,
         cornerRadius: CGFloat,
-        borderColor: UIColor? = nil,
+        borderColor: RichColor? = nil,
         borderWidth: CGFloat = 0,
         baselineOffset: CGFloat = 0,
         action: RichAction?,

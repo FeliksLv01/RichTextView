@@ -1,5 +1,9 @@
 
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 
 public struct RichContentRenderResult: Sendable {
     public let snapshot: RichElementSnapshot
@@ -28,7 +32,7 @@ public final class RichContentRenderer {
     private let lock = NSRecursiveLock()
     private var entries: [String: Entry] = [:]
     private var previousConfiguration: RichTextViewConfiguration?
-    private var previousTraits: UITraitCollection?
+    private var previousTraits: RichAppearance?
     private var previousStreaming = false
     private var previousWidth: CGFloat?
     private var previousResolverKey: AnyHashable?
@@ -65,7 +69,7 @@ public final class RichContentRenderer {
         let resolverType = resolver.map { ObjectIdentifier(type(of: $0)) }
         let reusable = (resolver == nil || resolverKey != nil) && configuration.textForegroundColorResolver == nil
             && configuration.leadingElements.isEmpty
-        if !reusable || previousStreaming != streaming || previousResolverKey != resolverKey || previousResolverType != resolverType || previousWidth != constrainedWidth || previousTraits != UITraitCollection.current
+        if !reusable || previousStreaming != streaming || previousResolverKey != resolverKey || previousResolverType != resolverType || previousWidth != constrainedWidth || previousTraits != RichAppearance.richCurrent
             || previousConfiguration?.matchesForReuse(configuration) != true {
             entries.removeAll()
         }
@@ -73,7 +77,7 @@ public final class RichContentRenderer {
         previousResolverKey = resolverKey
         previousResolverType = resolverType
         previousWidth = constrainedWidth
-        previousTraits = UITraitCollection.current
+        previousTraits = RichAppearance.richCurrent
         previousConfiguration = configuration
         visited.removeAll(keepingCapacity: true)
         defer {

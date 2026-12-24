@@ -1,3 +1,4 @@
+#if canImport(UIKit)
 import UIKit
 
 @MainActor
@@ -12,3 +13,4 @@ extension UITextLoupeSession: RichTextLoupeSession {
         move(to: point, withCaretRect: .null, trackingCaret: false)
     }
 }
+#endif

@@ -1,7 +1,11 @@
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 
 extension RichTextLayout {
-    func draw(in context: CGContext, size: CGSize, loadedImages: [String: UIImage] = [:], isCancelled: () -> Bool = { false }) {
+    func draw(in context: CGContext, size: CGSize, loadedImages: [String: RichImage] = [:], isCancelled: () -> Bool = { false }) {
         let clip = context.boundingBoxOfClipPath
         let visible = CGRect(x: clip.minX, y: size.height - clip.maxY, width: clip.width, height: clip.height)
         let indices = drawingIndices(in: visible)
@@ -10,7 +14,7 @@ extension RichTextLayout {
             let runBox = runBoxes[index]
             guard runBox.frame.intersects(visible) else { continue }
             guard let decorationRunBox = runBox as? RichDecorationRunBox else { continue }
-            let color: UIColor
+            let color: RichColor
             let cornerRadius: CGFloat
             let roundsTopCornersOnly: Bool
             switch decorationRunBox.decoration {
@@ -80,7 +84,7 @@ extension RichTextLayout {
                 )
             } else if let imageRunBox = runBox as? RichImageRunBox,
                       let image = (loadedImages[imageRunBox.element.source.identifier]
-                          ?? imageRunBox.element.source.image)?.cgImage {
+                          ?? imageRunBox.element.source.image)?.richCGImage {
                 let imageFrame = CGRect(
                     x: imageRunBox.frame.minX,
                     y: size.height - imageRunBox.frame.maxY,

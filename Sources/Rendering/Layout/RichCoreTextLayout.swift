@@ -1,5 +1,9 @@
 @preconcurrency import CoreText
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 
 final class RichCoreTextLayout: @unchecked Sendable {
     struct LineFragment: Sendable {
@@ -155,7 +159,7 @@ final class RichCoreTextLayout: @unchecked Sendable {
         in context: CGContext,
         canvasHeight: CGFloat,
         origin: CGPoint,
-        imageResolver: ((String) -> UIImage?)? = nil,
+        imageResolver: ((String) -> RichImage?)? = nil,
         isCancelled: () -> Bool
     ) {
         guard !isCancelled() else { return }
@@ -451,7 +455,7 @@ final class RichCoreTextLayout: @unchecked Sendable {
     private func drawInlineImages(
         in context: CGContext,
         lines: [DrawingLine],
-        imageResolver: ((String) -> UIImage?)?,
+        imageResolver: ((String) -> RichImage?)?,
         isCancelled: () -> Bool
     ) {
         for (line, ctLine) in lines {
@@ -460,7 +464,7 @@ final class RichCoreTextLayout: @unchecked Sendable {
             for run in runs {
                 guard let attachment = (CTRunGetAttributes(run) as NSDictionary)[RichCoreTextAttribute.inlineImage]
                     as? RichInlineImageAttachment,
-                    let image = (imageResolver?(attachment.identifier) ?? attachment.image)?.cgImage else { continue }
+                    let image = (imageResolver?(attachment.identifier) ?? attachment.image)?.richCGImage else { continue }
                 let runRange = CTRunGetStringRange(run)
                 let x = line.coreTextOrigin.x
                     + CGFloat(CTLineGetOffsetForStringIndex(ctLine, runRange.location, nil))
@@ -573,7 +577,7 @@ final class RichCoreTextLayout: @unchecked Sendable {
             let runs = CTLineGetGlyphRuns(ctLine) as? [CTRun] ?? []
             for run in runs {
                 guard let color = (CTRunGetAttributes(run) as NSDictionary)[NSAttributedString.Key.backgroundColor]
-                    as? UIColor else { continue }
+                    as? RichColor else { continue }
                 let runRange = CTRunGetStringRange(run)
                 let x = line.coreTextOrigin.x
                     + CGFloat(CTLineGetOffsetForStringIndex(ctLine, runRange.location, nil))

@@ -1,28 +1,5 @@
+#if canImport(UIKit)
 import UIKit
-
-final class RichTableViewProvider: RichAttachmentViewProvider, @unchecked Sendable {
-    static let reuseIdentifier = "RichTextView.Table"
-    let model: RichTableLayoutModel
-
-    init(model: RichTableLayoutModel) {
-        self.model = model
-    }
-
-    @MainActor
-    func makeView() -> UIView {
-        RichTableView()
-    }
-
-    @MainActor
-    func updateView(_ view: UIView) {
-        (view as? RichTableView)?.apply(model)
-    }
-
-    @MainActor
-    func prepareForReuse(_ view: UIView) {
-        (view as? RichTableView)?.prepareForReuse()
-    }
-}
 
 @MainActor
 final class RichTableView: UIView {
@@ -331,3 +308,4 @@ private extension RichTableLayoutModel {
         }
     }
 }
+#endif

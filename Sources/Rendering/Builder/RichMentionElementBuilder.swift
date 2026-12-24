@@ -1,4 +1,8 @@
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 
 public final class RichMentionElementBuilder: RichContentElementBuilding {
     public let inputs = false
@@ -23,8 +27,8 @@ public final class RichMentionElementBuilder: RichContentElementBuilding {
                 font: context.configuration.font,
                 foregroundColor: context.configuration.currentMentionTextColor,
                 backgroundColor: context.configuration.currentMentionBackgroundColor,
-                contentInsets: UIEdgeInsets(top: verticalInset, left: 6, bottom: verticalInset, right: 6),
-                outerInsets: UIEdgeInsets(
+                contentInsets: RichEdgeInsets(top: verticalInset, left: 6, bottom: verticalInset, right: 6),
+                outerInsets: RichEdgeInsets(
                     top: 0,
                     left: context.needsLeadingInlineSpacing ? spacing : 0,
                     bottom: 0,

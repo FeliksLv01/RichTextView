@@ -1,3 +1,4 @@
+#if canImport(UIKit)
 import UIKit
 
 enum RichSelectionState: Equatable {
@@ -971,3 +972,4 @@ private extension RichSelectionFragmentKind {
         }
     }
 }
+#endif

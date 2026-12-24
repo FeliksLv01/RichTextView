@@ -1,5 +1,9 @@
 
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 
 public final class RichRootElementBuilder: RichContentElementBuilding {
     public let inputs = false

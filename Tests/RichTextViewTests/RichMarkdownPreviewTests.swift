@@ -1,3 +1,4 @@
+#if canImport(UIKit)
 import XCTest
 import UIKit
 @testable import RichTextView
@@ -158,3 +159,4 @@ final class RichMarkdownPreviewTests: XCTestCase {
         }
     }
 }
+#endif

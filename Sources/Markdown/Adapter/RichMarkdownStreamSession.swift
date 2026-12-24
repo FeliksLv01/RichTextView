@@ -2,7 +2,19 @@ import CoreGraphics
 import Foundation
 import MarkdownSyntax
 import RichTextView
+#if os(macOS)
+import AppKit
+private typealias StreamTraits = NSAppearance
+private extension RichTextView {
+    var traitCollection: NSAppearance { effectiveAppearance }
+}
+private extension NSAppearance {
+    func performAsCurrent(_ body: () -> Void) { performAsCurrentDrawingAppearance(body) }
+}
+#else
 import UIKit
+private typealias StreamTraits = UITraitCollection
+#endif
 
 /// Configuration for a high-level ``RichMarkdownStreamSession``.
 public struct RichMarkdownStreamOptions {
@@ -137,7 +149,12 @@ public final class RichMarkdownStreamSession {
     private func startDisplayLinkIfNeeded() {
         guard displayLink == nil, !isComplete, !isCancelled else { return }
         let proxy = DisplayLinkProxy(target: self)
+        #if os(macOS)
+        // A detached view does not receive display ticks during prelayout.
+        guard let link = (view?.window?.screen ?? NSScreen.main)?.displayLink(target: proxy, selector: #selector(DisplayLinkProxy.tick(_:))) else { return }
+        #else
         let link = CADisplayLink(target: proxy, selector: #selector(DisplayLinkProxy.tick(_:)))
+        #endif
         link.add(to: .main, forMode: .common)
         displayLinkProxy = proxy
         displayLink = link
@@ -215,7 +232,7 @@ private actor Pipeline {
     private struct RenderedState: Equatable {
         let document: RichContentDocument
         let width: CGFloat
-        let traits: UITraitCollection
+        let traits: StreamTraits
         let isComplete: Bool
         let resolverInputs: AnyHashable?
     }
@@ -243,7 +260,7 @@ private actor Pipeline {
         chunks: [(text: String, isFinal: Bool)],
         at timestamp: TimeInterval?,
         width: CGFloat,
-        traits: UITraitCollection
+        traits: StreamTraits
     ) -> RichMarkdownStreamUpdate? {
         for chunk in chunks {
             let update = stream.append(chunk.text, isFinal: chunk.isFinal)

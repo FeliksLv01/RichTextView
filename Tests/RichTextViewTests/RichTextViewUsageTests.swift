@@ -1,3 +1,4 @@
+#if canImport(UIKit)
 import XCTest
 import UIKit
 @testable import RichTextView
@@ -2002,3 +2003,4 @@ private final class StubTouch: UITouch {
 
     override var view: UIView? { targetView }
 }
+#endif

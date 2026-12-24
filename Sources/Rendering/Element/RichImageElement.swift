@@ -1,11 +1,15 @@
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 
 public struct RichImageSource: Sendable {
     public let identifier: String
-    public let image: UIImage?
+    public let image: RichImage?
     public let loadsRemotely: Bool
 
-    public init(identifier: String, image: UIImage?, loadsRemotely: Bool = false) {
+    public init(identifier: String, image: RichImage?, loadsRemotely: Bool = false) {
         self.identifier = identifier
         self.image = image
         self.loadsRemotely = loadsRemotely
@@ -20,10 +24,10 @@ public final class RichAttributedInlineImage: @unchecked Sendable {
     public let id: String
     public let source: RichImageSource
     public let size: CGSize
-    public let contentInsets: UIEdgeInsets
-    public let font: UIFont
-    public let contentMode: UIView.ContentMode
-    public let tintColor: UIColor?
+    public let contentInsets: RichEdgeInsets
+    public let font: RichFont
+    public let contentMode: RichImageContentMode
+    public let tintColor: RichColor?
     public let copyText: String?
     public let accessibilityLabel: String?
     public var actionIdentifier: String { action?.legacyIdentifier ?? "" }
@@ -33,10 +37,10 @@ public final class RichAttributedInlineImage: @unchecked Sendable {
         id: String,
         source: RichImageSource,
         size: CGSize,
-        contentInsets: UIEdgeInsets = .zero,
-        font: UIFont,
-        contentMode: UIView.ContentMode = .scaleAspectFit,
-        tintColor: UIColor? = nil,
+        contentInsets: RichEdgeInsets = .zero,
+        font: RichFont,
+        contentMode: RichImageContentMode = .scaleAspectFit,
+        tintColor: RichColor? = nil,
         copyText: String? = nil,
         accessibilityLabel: String? = nil,
         actionIdentifier: String = ""
@@ -59,10 +63,10 @@ public final class RichAttributedInlineImage: @unchecked Sendable {
         id: String,
         source: RichImageSource,
         size: CGSize,
-        contentInsets: UIEdgeInsets = .zero,
-        font: UIFont,
-        contentMode: UIView.ContentMode = .scaleAspectFit,
-        tintColor: UIColor? = nil,
+        contentInsets: RichEdgeInsets = .zero,
+        font: RichFont,
+        contentMode: RichImageContentMode = .scaleAspectFit,
+        tintColor: RichColor? = nil,
         copyText: String? = nil,
         accessibilityLabel: String? = nil,
         action: RichAction?
@@ -85,7 +89,7 @@ public final class RichAttributedInlineImage: @unchecked Sendable {
             attributes: [
                 Self.attributeName: self,
                 .font: font,
-                .foregroundColor: UIColor.clear
+                .foregroundColor: RichColor.clear
             ]
         )
     }
@@ -128,7 +132,7 @@ public final class RichImageLoadTask {
 public protocol RichImageLoader: AnyObject {
     func loadImage(
         for source: RichImageSource,
-        completion: @escaping @MainActor (UIImage?) -> Void
+        completion: @escaping @MainActor (RichImage?) -> Void
     ) -> RichImageLoadTask?
 }
 
@@ -136,10 +140,10 @@ public final class RichImageElement: RichElement, RichActionElement, @unchecked 
     let drawingID = UUID()
     public let source: RichImageSource
     public let size: CGSize
-    public let contentInsets: UIEdgeInsets
-    public let font: UIFont
-    public let contentMode: UIView.ContentMode
-    public let tintColor: UIColor?
+    public let contentInsets: RichEdgeInsets
+    public let font: RichFont
+    public let contentMode: RichImageContentMode
+    public let tintColor: RichColor?
     public let copyText: String?
     public let accessibilityLabel: String?
     var actionIdentifier: String { action?.legacyIdentifier ?? "" }
@@ -149,10 +153,10 @@ public final class RichImageElement: RichElement, RichActionElement, @unchecked 
         id: String,
         source: RichImageSource,
         size: CGSize,
-        contentInsets: UIEdgeInsets = .zero,
-        font: UIFont,
-        contentMode: UIView.ContentMode = .scaleAspectFit,
-        tintColor: UIColor? = nil,
+        contentInsets: RichEdgeInsets = .zero,
+        font: RichFont,
+        contentMode: RichImageContentMode = .scaleAspectFit,
+        tintColor: RichColor? = nil,
         copyText: String? = nil,
         accessibilityLabel: String? = nil,
         actionIdentifier: String = "",
@@ -177,10 +181,10 @@ public final class RichImageElement: RichElement, RichActionElement, @unchecked 
         id: String,
         source: RichImageSource,
         size: CGSize,
-        contentInsets: UIEdgeInsets = .zero,
-        font: UIFont,
-        contentMode: UIView.ContentMode = .scaleAspectFit,
-        tintColor: UIColor? = nil,
+        contentInsets: RichEdgeInsets = .zero,
+        font: RichFont,
+        contentMode: RichImageContentMode = .scaleAspectFit,
+        tintColor: RichColor? = nil,
         copyText: String? = nil,
         accessibilityLabel: String? = nil,
         action: RichAction?,

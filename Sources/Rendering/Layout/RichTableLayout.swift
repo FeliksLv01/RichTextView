@@ -1,4 +1,8 @@
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 
 struct RichTableCellLayout: Sendable {
     let snapshot: RichElementSnapshot

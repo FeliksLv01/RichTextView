@@ -1,6 +1,6 @@
 # RichTextView
 
-A UIKit rich-text renderer built on CoreText for Markdown, AI streaming responses, code blocks, tables, LaTeX formulas, images, and custom node trees — with native text selection and smooth scrolling on iOS 15+.
+RichTextView uses CoreText for rich text, Markdown, code blocks, tables, images, and custom node trees. It supports UIKit on iOS 15+ and AppKit on macOS 14+. LaTeX typesetting through iosMath is available on iOS.
 
 <table>
   <tr>
@@ -12,7 +12,7 @@ A UIKit rich-text renderer built on CoreText for Markdown, AI streaming response
 
 ## Installation
 
-Add `RichTextView` via Swift Package Manager (iOS 15+, Swift 6.2+ toolchain):
+Use Swift Package Manager with a Swift 6.2+ toolchain. For the published iOS release, add the following dependency.
 
 ```swift
 .package(url: "https://github.com/FeliksLv01/RichTextView.git", .upToNextMinor(from: "0.4.2"))
@@ -24,10 +24,33 @@ Link only the products you need:
 
 | Product | What it adds |
 | --- | --- |
-| `RichTextView` | Core UIKit view, CoreText layout engine, tables, selection, and custom nodes |
+| `RichTextView` | UIKit or AppKit view, CoreText layout engine, tables, selection, and custom nodes |
 | `RichTextViewMarkdown` | Markdown parsing, `setMarkdown(_:)`, and streaming sessions (via [MarkdownSyntax](https://github.com/FeliksLv01/MarkdownSyntax)) |
 | `RichTextViewHighlighting` | Highlights fenced code with [SyntaxHighlightKit](https://github.com/FeliksLv01/SyntaxHighlightKit) |
-| `RichTextViewMath` | Optional iosMath LaTeX typesetting |
+| `RichTextViewMath` | Optional iosMath LaTeX typesetting on iOS |
+
+## macOS
+
+For AppKit support, use a checkout of this branch as a local Swift package. The published 0.4.2 tag predates this port.
+
+```swift
+import AppKit
+import RichTextView
+import RichTextViewMarkdown
+
+@MainActor
+func makeMessageView() -> RichTextView {
+    let view = RichTextView(frame: NSRect(x: 0, y: 0, width: 360, height: 100))
+    view.isTextSelectionEnabled = true
+    view.configuration.codeBlock.overflowBehavior = .horizontalScroll
+    view.setMarkdown("**Hello** from AppKit")
+    return view
+}
+```
+
+For a reusable table row, create a `RichElementSnapshot(attributedText:)` and measure it using `RichTextLayoutEngine.layout(snapshot:constrainedTo:)` off the main thread. On the main actor, set the view frame and call `apply(layout)`. A precomputed layout stays fixed until you supply a replacement. Recompute it when the column width changes. Use `setImage(_:for:)` for fixed-size inline images and `prepareForReuse()` to cancel pending loads and remove mounted attachments.
+
+The AppKit view supports selection, copy, action callbacks, and horizontally scrolling tables and code. Hosts decide which links to open. The macOS highlighting adapter supports GitHub, GitHub Dark, Xcode, Monokai and Dracula. Other themes fall back to plain code. Run `swift test` on macOS to exercise the AppKit view and shared Markdown pipeline.
 
 ## Quick Start
 
@@ -136,7 +159,7 @@ Long-press selects content across text, code blocks, tables (copies tab-separate
 
 - **Code blocks** wrap and collapse after 15 lines by default, with a language header and built-in Copy action. Use `view.configuration.codeBlock.overflowBehavior = .horizontalScroll` for horizontal scrolling.
 - **Highlighting** uses the 14 pt system monospaced font by default. Set `view.configuration.codeBlock.font` for both highlighted and plain code. Inline code uses `view.configuration.inlineCode.font`.
-- **Themes** include `.github`, `.xcode`, `.monokai` and `.dracula`. Select any of the 249 bundled palettes by name with `view.configuration.codeBlock.theme = .init(name: "github-dark")`. Missing language labels, unknown languages and unavailable themes fall back to plain text. Streaming reuses matching source prefixes and finishes with a full snapshot.
+- **Themes** include `.github`, `.xcode`, `.monokai` and `.dracula`. On iOS, select any of the 249 bundled palettes by name with `view.configuration.codeBlock.theme = .init(name: "github-dark")`. Missing language labels, unknown languages and unavailable themes fall back to plain text. Streaming reuses matching source prefixes and finishes with a full snapshot.
 - **Tables** render as horizontally scrollable attachments whose cells support inline formatting, links, and selection. Customize via `view.configuration.tableStyle`.
 
 ### LaTeX Formulas

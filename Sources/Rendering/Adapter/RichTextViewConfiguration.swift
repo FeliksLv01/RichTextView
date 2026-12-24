@@ -1,4 +1,8 @@
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 
 public struct RichContentLayoutMetrics: Equatable, Sendable {
     public var blockSpacing: CGFloat
@@ -30,7 +34,7 @@ public struct RichContentResolvedLink: Equatable, Sendable {
 }
 
 public struct RichTableStyle: Equatable, @unchecked Sendable {
-    public var cellInsets: UIEdgeInsets
+    public var cellInsets: RichEdgeInsets
     public var minimumColumnWidth: CGFloat {
         didSet {
             minimumColumnWidth = max(1, minimumColumnWidth)
@@ -43,24 +47,24 @@ public struct RichTableStyle: Equatable, @unchecked Sendable {
     public var minimumRowHeight: CGFloat {
         didSet { minimumRowHeight = max(1, minimumRowHeight) }
     }
-    public var borderColor: UIColor
+    public var borderColor: RichColor
     public var borderWidth: CGFloat {
         didSet { borderWidth = max(0, borderWidth) }
     }
     public var cornerRadius: CGFloat {
         didSet { cornerRadius = max(0, cornerRadius) }
     }
-    public var headerBackgroundColor: UIColor
+    public var headerBackgroundColor: RichColor
 
     public init(
-        cellInsets: UIEdgeInsets = UIEdgeInsets(top: 8, left: 8, bottom: 8, right: 8),
+        cellInsets: RichEdgeInsets = RichEdgeInsets(top: 8, left: 8, bottom: 8, right: 8),
         minimumColumnWidth: CGFloat = 64,
         maximumColumnWidth: CGFloat = 280,
         minimumRowHeight: CGFloat = 36,
-        borderColor: UIColor = .separator,
+        borderColor: RichColor = .separator,
         borderWidth: CGFloat = 1,
         cornerRadius: CGFloat = 4,
-        headerBackgroundColor: UIColor = .tertiarySystemFill
+        headerBackgroundColor: RichColor = .tertiarySystemFill
     ) {
         self.cellInsets = cellInsets
         self.minimumColumnWidth = max(1, minimumColumnWidth)
@@ -82,13 +86,13 @@ public struct RichTableStyle: Equatable, @unchecked Sendable {
 public struct RichMentionPresentation {
     public let displayText: String
     public let isHighlighted: Bool
-    public let foregroundColor: UIColor?
+    public let foregroundColor: RichColor?
     public let trailingElement: RichElement?
 
     public init(
         displayText: String,
         isHighlighted: Bool,
-        foregroundColor: UIColor? = nil,
+        foregroundColor: RichColor? = nil,
         trailingElement: RichElement? = nil
     ) {
         self.displayText = displayText
@@ -101,14 +105,14 @@ public struct RichMentionPresentation {
 public struct RichInlineImagePresentation {
     public let source: RichImageSource
     public let size: CGSize
-    public let contentInsets: UIEdgeInsets
+    public let contentInsets: RichEdgeInsets
     public let copyText: String?
     public let accessibilityLabel: String?
 
     public init(
         source: RichImageSource,
         size: CGSize,
-        contentInsets: UIEdgeInsets = .zero,
+        contentInsets: RichEdgeInsets = .zero,
         copyText: String? = nil,
         accessibilityLabel: String? = nil
     ) {
@@ -122,13 +126,13 @@ public struct RichInlineImagePresentation {
 
 public struct RichCodeBlockPresentation {
     public let attributedCode: NSAttributedString
-    public let backgroundColor: UIColor?
+    public let backgroundColor: RichColor?
     public let contentInsets: RichContainerInsets?
     public let cornerRadius: CGFloat?
 
     public init(
         attributedCode: NSAttributedString,
-        backgroundColor: UIColor? = nil,
+        backgroundColor: RichColor? = nil,
         contentInsets: RichContainerInsets? = nil,
         cornerRadius: CGFloat? = nil
     ) {
@@ -178,78 +182,78 @@ public extension RichContentPresentationResolving {
 }
 
 public struct RichTextViewConfiguration {
-    public var font: UIFont
+    public var font: RichFont
     private var explicitLineHeight: CGFloat?
     public var lineHeight: CGFloat {
         get { explicitLineHeight ?? font.lineHeight }
         set { explicitLineHeight = newValue }
     }
-    public var textColor: UIColor
-    public var secondaryTextColor: UIColor
-    public var linkColor: UIColor
-    public var currentMentionTextColor: UIColor
-    public var currentMentionBackgroundColor: UIColor
+    public var textColor: RichColor
+    public var secondaryTextColor: RichColor
+    public var linkColor: RichColor
+    public var currentMentionTextColor: RichColor
+    public var currentMentionBackgroundColor: RichColor
     public var mentionSpacing: CGFloat {
         didSet { mentionSpacing = max(0, mentionSpacing) }
     }
-    public var contrastBackgroundColor: UIColor
-    public var blockQuoteColor: UIColor
+    public var contrastBackgroundColor: RichColor
+    public var blockQuoteColor: RichColor
     public var inlineCode: RichInlineCodeStyle
     public var codeBlock: RichCodeBlockStyle
     public var math: RichMathRendering?
     public var tableStyle: RichTableStyle
-    private var dividerColorOverride: UIColor?
-    public var dividerColor: UIColor {
+    private var dividerColorOverride: RichColor?
+    public var dividerColor: RichColor {
         get { dividerColorOverride ?? blockQuoteColor }
         set { dividerColorOverride = newValue }
     }
     public var dividerHeight: CGFloat
     public var dividerExtent: CGFloat
-    public var highlightTextColor: UIColor
-    public var highlightBackgroundColor: UIColor
+    public var highlightTextColor: RichColor
+    public var highlightBackgroundColor: RichColor
     public var highlightedMentionIDs: Set<String>
     public var highlightTokens: [String]
     public var resolvedLinks: [String: RichContentResolvedLink]
     public var excludedNodeIDs: Set<String>
     public var leadingElements: [RichElement]
     public var metrics: RichContentLayoutMetrics
-    private var commandTextColorOverride: UIColor?
-    public var commandTextColor: UIColor {
+    private var commandTextColorOverride: RichColor?
+    public var commandTextColor: RichColor {
         get { commandTextColorOverride ?? textColor }
         set { commandTextColorOverride = newValue }
     }
-    public var textForegroundColorResolver: ((UIColor?, UIColor?, UIColor, UIColor) -> UIColor)?
+    public var textForegroundColorResolver: ((RichColor?, RichColor?, RichColor, RichColor) -> RichColor)?
 
     public static var standard: Self { Self() }
 
     public init(
-        font: UIFont = .preferredFont(forTextStyle: .body),
+        font: RichFont = .preferredFont(forTextStyle: .body),
         lineHeight: CGFloat? = nil,
-        textColor: UIColor = .label,
-        secondaryTextColor: UIColor = .secondaryLabel,
-        linkColor: UIColor = .link,
-        currentMentionTextColor: UIColor = .label,
-        currentMentionBackgroundColor: UIColor = .tertiarySystemFill,
+        textColor: RichColor = .label,
+        secondaryTextColor: RichColor = .secondaryLabel,
+        linkColor: RichColor = .link,
+        currentMentionTextColor: RichColor = .label,
+        currentMentionBackgroundColor: RichColor = .tertiarySystemFill,
         mentionSpacing: CGFloat = 4,
-        contrastBackgroundColor: UIColor = .secondarySystemBackground,
-        blockQuoteColor: UIColor = .separator,
+        contrastBackgroundColor: RichColor = .secondarySystemBackground,
+        blockQuoteColor: RichColor = .separator,
         inlineCode: RichInlineCodeStyle = .init(),
         codeBlock: RichCodeBlockStyle = .init(),
         math: RichMathRendering? = nil,
         tableStyle: RichTableStyle = .standard,
-        highlightTextColor: UIColor = .label,
-        highlightBackgroundColor: UIColor = .systemYellow,
+        highlightTextColor: RichColor = .label,
+        highlightBackgroundColor: RichColor = .systemYellow,
         highlightedMentionIDs: Set<String> = [],
         highlightTokens: [String] = [],
         resolvedLinks: [String: RichContentResolvedLink] = [:],
         excludedNodeIDs: Set<String> = [],
         leadingElements: [RichElement] = [],
         metrics: RichContentLayoutMetrics = RichContentLayoutMetrics(),
-        commandTextColor: UIColor? = nil,
-        dividerColor: UIColor? = nil,
+        commandTextColor: RichColor? = nil,
+        dividerColor: RichColor? = nil,
         dividerHeight: CGFloat = 1,
         dividerExtent: CGFloat = 9,
-        textForegroundColorResolver: ((UIColor?, UIColor?, UIColor, UIColor) -> UIColor)? = nil
+        textForegroundColorResolver: ((RichColor?, RichColor?, RichColor, RichColor) -> RichColor)? = nil
     ) {
         self.font = font
         explicitLineHeight = lineHeight

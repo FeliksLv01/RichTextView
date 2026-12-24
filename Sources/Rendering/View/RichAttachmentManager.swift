@@ -1,3 +1,4 @@
+#if canImport(UIKit)
 import UIKit
 
 @MainActor
@@ -207,3 +208,4 @@ private final class RichAttachmentReusePool {
         return view
     }
 }
+#endif

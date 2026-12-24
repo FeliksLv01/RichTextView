@@ -1,24 +1,28 @@
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 
 public struct RichInlineCodeStyle: Equatable {
-    public var font: UIFont
-    public var backgroundColor: UIColor
-    public var insets: UIEdgeInsets
+    public var font: RichFont
+    public var backgroundColor: RichColor
+    public var insets: RichEdgeInsets
     public var cornerRadius: CGFloat {
         didSet { cornerRadius = max(0, cornerRadius) }
     }
-    public var borderColor: UIColor
+    public var borderColor: RichColor
     public var borderWidth: CGFloat {
         didSet { borderWidth = max(0, borderWidth) }
     }
     public var baselineOffset: CGFloat
 
     public init(
-        font: UIFont = .systemFont(ofSize: 14),
-        backgroundColor: UIColor = .secondarySystemBackground,
-        insets: UIEdgeInsets = .init(top: 2, left: 4, bottom: 2, right: 4),
+        font: RichFont = .systemFont(ofSize: 14),
+        backgroundColor: RichColor = .secondarySystemBackground,
+        insets: RichEdgeInsets = .init(top: 2, left: 4, bottom: 2, right: 4),
         cornerRadius: CGFloat = 4,
-        borderColor: UIColor = .separator,
+        borderColor: RichColor = .separator,
         borderWidth: CGFloat = 1,
         baselineOffset: CGFloat = 1
     ) {

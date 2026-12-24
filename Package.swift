@@ -5,7 +5,7 @@ import PackageDescription
 let package = Package(
     name: "RichTextView",
     defaultLocalization: "en",
-    platforms: [.iOS(.v15)],
+    platforms: [.iOS(.v15), .macOS(.v14)],
     products: [
         .library(name: "RichTextView", targets: ["RichTextView"]),
         .library(name: "RichTextViewHighlighting", targets: ["RichTextViewHighlighting"]),
@@ -40,12 +40,12 @@ let package = Package(
         ),
         .target(
             name: "RichTextViewMath",
-            dependencies: ["RichTextView", "iosMath"],
+            dependencies: ["RichTextView", .target(name: "iosMath", condition: .when(platforms: [.iOS]))],
             path: "Sources/Math"
         ),
         .testTarget(
             name: "RichTextViewTests",
-            dependencies: ["RichTextView", "RichTextViewMarkdown", "RichTextViewMath", "RichTextViewHighlighting", "iosMath", .product(name: "MarkdownSyntax", package: "MarkdownSyntax")],
+            dependencies: ["RichTextView", "RichTextViewMarkdown", "RichTextViewMath", "RichTextViewHighlighting", .target(name: "iosMath", condition: .when(platforms: [.iOS])), .product(name: "MarkdownSyntax", package: "MarkdownSyntax")],
             path: "Tests/RichTextViewTests"
         )
     ]

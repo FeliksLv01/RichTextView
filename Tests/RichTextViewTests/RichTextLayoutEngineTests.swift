@@ -1,3 +1,4 @@
+#if canImport(UIKit)
 import CoreText
 import UIKit
 import XCTest
@@ -970,3 +971,4 @@ private final class CountingAttachmentProvider: RichAttachmentViewProvider {
         updateCount += 1
     }
 }
+#endif
