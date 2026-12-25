@@ -301,7 +301,6 @@ public final class RichTextView: RichInteractionView {
         }
         let shape = selectionLayer ?? {
             let s = CAShapeLayer()
-            s.isGeometryFlipped = true
             if let contentLayer {
                 rootLayer.insertSublayer(s, above: contentLayer)
             } else {
