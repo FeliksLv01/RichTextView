@@ -109,6 +109,34 @@ final class MacRenderingTests: XCTestCase {
         }
     }
 
+    func testBackgroundRenderingOnlyReusesBlocksWithKnownMatchingAppearance() async throws {
+        let document = RichContentDocument(id: "doc", children: [.paragraph(id: "p", text: "Message")])
+        let configuration = RichTextViewConfiguration.standard
+        try await Task.detached {
+            let renderer = RichContentRenderer()
+            let session = RichTextLayoutEngine.IncrementalSession()
+            let size = CGSize(width: 240, height: 500)
+            func render(_ appearance: NSAppearance.Name) throws -> RichTextRunBox {
+                let snapshot = renderer.render(document: document, constrainedWidth: size.width,
+                                               configuration: configuration, resolver: nil,
+                                               streaming: true, traits: appearance).snapshot
+                return try XCTUnwrap(session.layout(snapshot: snapshot, constrainedTo: size, traits: appearance).textRunBoxes.first)
+            }
+            let first = try render(.aqua)
+            XCTAssertTrue(try render(.aqua) === first)
+            XCTAssertFalse(try render(.darkAqua) === first)
+
+            func unscoped() throws -> RichTextRunBox {
+                let snapshot = renderer.render(document: document, constrainedWidth: size.width,
+                                               configuration: configuration, streaming: true).snapshot
+                return try XCTUnwrap(session.layout(snapshot: snapshot, constrainedTo: size).textRunBoxes.first)
+            }
+            let next = try unscoped()
+            XCTAssertEqual(next.text.string, "Message")
+            XCTAssertFalse(try unscoped() === next)
+        }.value
+    }
+
     func testAsyncBitmapRenderPopulatesLayerAndReuseClearsContents() async throws {
         let view = RichTextView(frame: CGRect(x: 0, y: 0, width: 220, height: 60))
         view.text = "Async macOS rendering"

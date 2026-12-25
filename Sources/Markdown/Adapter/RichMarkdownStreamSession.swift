@@ -4,16 +4,11 @@ import MarkdownSyntax
 import RichTextView
 #if os(macOS)
 import AppKit
-private typealias StreamTraits = NSAppearance
 private extension RichTextView {
-    var traitCollection: NSAppearance { effectiveAppearance }
-}
-private extension NSAppearance {
-    func performAsCurrent(_ body: () -> Void) { performAsCurrentDrawingAppearance(body) }
+    var traitCollection: RichAppearance { effectiveAppearance.name }
 }
 #else
 import UIKit
-private typealias StreamTraits = UITraitCollection
 #endif
 
 /// Configuration for a high-level ``RichMarkdownStreamSession``.
@@ -232,7 +227,7 @@ private actor Pipeline {
     private struct RenderedState: Equatable {
         let document: RichContentDocument
         let width: CGFloat
-        let traits: StreamTraits
+        let traits: RichAppearance
         let isComplete: Bool
         let resolverInputs: AnyHashable?
     }
@@ -260,7 +255,7 @@ private actor Pipeline {
         chunks: [(text: String, isFinal: Bool)],
         at timestamp: TimeInterval?,
         width: CGFloat,
-        traits: StreamTraits
+        traits: RichAppearance
     ) -> RichMarkdownStreamUpdate? {
         for chunk in chunks {
             let update = stream.append(chunk.text, isFinal: chunk.isFinal)
@@ -301,9 +296,11 @@ private actor Pipeline {
                 constrainedWidth: width,
                 configuration: configuration,
                 resolver: resolver,
-                streaming: !complete
+                streaming: !complete,
+                traits: traits
             ).snapshot
-            layout = engine.layout(snapshot: snapshot, constrainedTo: CGSize(width: width, height: .greatestFiniteMagnitude))
+            layout = engine.layout(snapshot: snapshot, constrainedTo: CGSize(width: width, height: .greatestFiniteMagnitude),
+                                   traits: traits)
         }
         guard let layout else { return nil }
         lastRendered = target

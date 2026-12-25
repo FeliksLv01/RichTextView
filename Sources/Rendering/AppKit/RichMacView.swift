@@ -328,8 +328,8 @@ public final class RichTextView: RichInteractionView {
         }
         let size = bounds.size
         let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
-        let appearance = effectiveAppearance
-        let key = (ObjectIdentifier(layout), size, scale, imageRevision, appearance.name)
+        let appearance = effectiveAppearance.name
+        let key = (ObjectIdentifier(layout), size, scale, imageRevision, appearance)
         if let prev = renderedKey, prev == key { return }
         renderedKey = key
 
@@ -351,7 +351,7 @@ public final class RichTextView: RichInteractionView {
             ) else { return }
             ctx.scaleBy(x: scale, y: scale)
             let isCancelled: () -> Bool = { token.isCancelled(generation) }
-            appearance.performAsCurrentDrawingAppearance {
+            appearance.performAsCurrent {
                 layout.draw(in: ctx, size: size, loadedImages: loadedImages, isCancelled: isCancelled)
             }
             guard !token.isCancelled(generation), let cgImage = ctx.makeImage() else { return }

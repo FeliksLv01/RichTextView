@@ -7,7 +7,7 @@ public typealias RichColor = NSColor
 public typealias RichImage = NSImage
 public typealias RichEdgeInsets = RichContainerInsets
 public enum RichImageContentMode: Int, Sendable { case scaleAspectFit, scaleAspectFill, scaleToFill, center }
-typealias RichAppearance = NSAppearance
+package typealias RichAppearance = NSAppearance.Name
 
 enum RichPlatform {
     static let cacheNotifications = [NSApplication.didHideNotification, NSApplication.didResignActiveNotification]
@@ -18,8 +18,14 @@ enum RichPlatform {
     }
 }
 
-extension NSAppearance {
-    static var richCurrent: NSAppearance { .currentDrawing() }
+extension NSAppearance.Name {
+    // Without a drawing context, currentDrawing() falls back to the main-thread-only NSApp.effectiveAppearance.
+    static var richCurrent: Self? { Thread.isMainThread ? NSAppearance.currentDrawing().name : nil }
+
+    package func performAsCurrent(_ body: () -> Void) {
+        let appearance = NSAppearance(named: self) ?? NSAppearance(named: .aqua)!
+        appearance.performAsCurrentDrawingAppearance(body)
+    }
 }
 
 extension NSColor {
@@ -59,7 +65,7 @@ public typealias RichColor = UIColor
 public typealias RichImage = UIImage
 public typealias RichEdgeInsets = UIEdgeInsets
 public typealias RichImageContentMode = UIView.ContentMode
-typealias RichAppearance = UITraitCollection
+package typealias RichAppearance = UITraitCollection
 
 enum RichPlatform {
     static let cacheNotifications = [UIApplication.didReceiveMemoryWarningNotification, UIApplication.didEnterBackgroundNotification]

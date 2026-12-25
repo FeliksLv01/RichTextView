@@ -834,9 +834,13 @@ extension RichTextLayoutEngine {
         }
 
         public func layout(snapshot: RichElementSnapshot, constrainedTo size: CGSize) -> RichTextLayout {
+            layout(snapshot: snapshot, constrainedTo: size, traits: RichAppearance.richCurrent)
+        }
+
+        package func layout(snapshot: RichElementSnapshot, constrainedTo size: CGSize, traits: RichAppearance?) -> RichTextLayout {
             let root = snapshot.root
             // Adjacent inline elements share a line. Only resume at independent block boundaries.
-            guard size.width > 0, root.display == .block, root.contentInsets == .zero,
+            guard let traits, size.width > 0, root.display == .block, root.contentInsets == .zero,
                   root.decoration == nil, root.codeBlockText == nil,
                   root.children.allSatisfy({ $0.display == .block }) else {
                 reset()
@@ -846,7 +850,7 @@ extension RichTextLayoutEngine {
             var start = 0
             var code: [String: String] = [:]
             if let previous, let old = previous.snapshot?.root, old.id == root.id,
-               previous.constrainedSize == size, old.spacing == root.spacing, traits == RichAppearance.richCurrent {
+               previous.constrainedSize == size, old.spacing == root.spacing, self.traits == traits {
                 for (a, b) in zip(old.children, root.children) {
                     guard a === b else { break }
                     code.merge(boundaries[start].code) { _, new in new }
@@ -879,7 +883,7 @@ extension RichTextLayoutEngine {
                 runBoxes: state.runBoxes, lines: state.lines, codeBlockTextByID: code,
                 codeBlockSelectionBoxes: state.codeBlockSelectionBoxes, snapshot: snapshot)
             previous = result
-            traits = RichAppearance.richCurrent
+            self.traits = traits
             return result
         }
     }

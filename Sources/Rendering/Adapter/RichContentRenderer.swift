@@ -63,13 +63,26 @@ public final class RichContentRenderer {
         resolver: (any RichContentPresentationResolving)? = nil,
         streaming: Bool = false
     ) -> RichContentRenderResult {
+        render(document: document, constrainedWidth: constrainedWidth, configuration: configuration,
+               resolver: resolver, streaming: streaming, traits: RichAppearance.richCurrent)
+    }
+
+    package func render(
+        document: RichContentDocument,
+        constrainedWidth: CGFloat,
+        configuration: RichTextViewConfiguration,
+        resolver: (any RichContentPresentationResolving)?,
+        streaming: Bool,
+        traits: RichAppearance?
+    ) -> RichContentRenderResult {
         lock.lock()
         defer { lock.unlock() }
         let resolverKey = resolver.map { AnyHashable($0.inputs) }
         let resolverType = resolver.map { ObjectIdentifier(type(of: $0)) }
-        let reusable = (resolver == nil || resolverKey != nil) && configuration.textForegroundColorResolver == nil
+        let reusable = traits != nil && (resolver == nil || resolverKey != nil) && configuration.textForegroundColorResolver == nil
             && configuration.leadingElements.isEmpty
-        if !reusable || previousStreaming != streaming || previousResolverKey != resolverKey || previousResolverType != resolverType || previousWidth != constrainedWidth || previousTraits != RichAppearance.richCurrent
+        if !reusable || previousStreaming != streaming || previousResolverKey != resolverKey || previousResolverType != resolverType
+            || previousWidth != constrainedWidth || previousTraits != traits
             || previousConfiguration?.matchesForReuse(configuration) != true {
             entries.removeAll()
         }
@@ -77,7 +90,7 @@ public final class RichContentRenderer {
         previousResolverKey = resolverKey
         previousResolverType = resolverType
         previousWidth = constrainedWidth
-        previousTraits = RichAppearance.richCurrent
+        previousTraits = traits
         previousConfiguration = configuration
         visited.removeAll(keepingCapacity: true)
         defer {
