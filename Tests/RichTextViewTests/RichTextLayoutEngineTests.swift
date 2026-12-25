@@ -662,26 +662,30 @@ final class RichTextLayoutEngineTests: XCTestCase {
 
         // Serial cross-thread access reuses the pre-typeset CTLine instances without re-typesetting.
         let originalIDs = borrowedIDs()
-        let serialDone = expectation(description: "Serial worker reuses initial CTLine instances")
+        let serialDone = DispatchSemaphore(value: 0)
+        nonisolated(unsafe) var serialIDs: [ObjectIdentifier] = []
         Thread.detachNewThread {
-            defer { serialDone.fulfill() }
-            XCTAssertEqual(borrowedIDs(), originalIDs)
+            serialIDs = borrowedIDs()
+            serialDone.signal()
         }
-        wait(for: [serialDone], timeout: 5)
+        XCTAssertEqual(serialDone.wait(timeout: .now() + 5), .success)
+        XCTAssertEqual(serialIDs, originalIDs)
 
         // True concurrent access checks out disjoint CTLine instances so no CTLine is shared simultaneously.
-        let concurrentDone = expectation(description: "Concurrent borrower receives isolated CTLine instances")
+        let concurrentDone = DispatchSemaphore(value: 0)
+        nonisolated(unsafe) var disjoint = false
         layout.withLines { heldLines in
             badge.withLine { heldBadgeLine in
                 let heldIDs = Set(heldLines.map(ObjectIdentifier.init) + [ObjectIdentifier(heldBadgeLine)])
                 Thread.detachNewThread {
-                    defer { concurrentDone.fulfill() }
                     let otherIDs = Set(borrowedIDs())
-                    XCTAssertTrue(heldIDs.isDisjoint(with: otherIDs))
+                    disjoint = heldIDs.isDisjoint(with: otherIDs)
+                    concurrentDone.signal()
                 }
-                wait(for: [concurrentDone], timeout: 5)
+                XCTAssertEqual(concurrentDone.wait(timeout: .now() + 5), .success)
             }
         }
+        XCTAssertTrue(disjoint)
     }
 
     @MainActor

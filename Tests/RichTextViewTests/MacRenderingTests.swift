@@ -95,18 +95,20 @@ final class MacRenderingTests: XCTestCase {
         let mainIDs = layout.withLines { $0.map(ObjectIdentifier.init) } + [badgeAttr.withLine(ObjectIdentifier.init)]
         XCTAssertEqual(mainIDs, createdIDs, "Main thread draw should reuse background-typeset CTLine instances")
 
-        let concurrentIsolated = expectation(description: "Concurrent access gets isolated CTLine instances")
+        let done = DispatchSemaphore(value: 0)
+        nonisolated(unsafe) var disjoint = false
         layout.withLines { heldLines in
             badgeAttr.withLine { heldBadge in
                 let held = Set(heldLines.map(ObjectIdentifier.init) + [ObjectIdentifier(heldBadge)])
                 Thread.detachNewThread {
-                    defer { concurrentIsolated.fulfill() }
                     let other = Set(layout.withLines { $0.map(ObjectIdentifier.init) } + [badgeAttr.withLine(ObjectIdentifier.init)])
-                    XCTAssertTrue(held.isDisjoint(with: other))
+                    disjoint = held.isDisjoint(with: other)
+                    done.signal()
                 }
-                wait(for: [concurrentIsolated], timeout: 5)
+                XCTAssertEqual(done.wait(timeout: .now() + 5), .success)
             }
         }
+        XCTAssertTrue(disjoint)
     }
 
     func testBackgroundRenderingOnlyReusesBlocksWithKnownMatchingAppearance() async throws {
