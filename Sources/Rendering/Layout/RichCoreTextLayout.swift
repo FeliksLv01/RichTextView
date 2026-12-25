@@ -1,4 +1,4 @@
-@preconcurrency import CoreText
+import CoreText
 #if os(macOS)
 import AppKit
 #else
@@ -88,7 +88,7 @@ final class RichCoreTextLayout: @unchecked Sendable {
         size = CGSize(width: min(width, ceil(measuredWidth)), height: visibleHeight)
     }
 
-    func withLines<R>(_ body: ([CTLine]) throws -> R) rethrows -> R {
+    func withLines<R: Sendable>(_ body: ([CTLine]) throws -> R) rethrows -> R {
         try linePool.withValue(body)
     }
 

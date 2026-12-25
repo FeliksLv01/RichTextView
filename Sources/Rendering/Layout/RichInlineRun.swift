@@ -1,4 +1,4 @@
-@preconcurrency import CoreText
+import CoreText
 #if os(macOS)
 import AppKit
 #else
@@ -48,7 +48,7 @@ final class ExclusiveCoreTextPool<Value>: @unchecked Sendable {
         self.makeValue = makeValue
     }
 
-    func withValue<R>(_ body: (Value) throws -> R) rethrows -> R {
+    func withValue<R: Sendable>(_ body: (Value) throws -> R) rethrows -> R {
         let value = lock.withLock { idle.popLast() } ?? makeValue()
         defer {
             lock.withLock {
@@ -115,7 +115,7 @@ final class RichInlineTextBadge: @unchecked Sendable {
         )
     }
 
-    func withLine<R>(_ body: (CTLine) throws -> R) rethrows -> R {
+    func withLine<R: Sendable>(_ body: (CTLine) throws -> R) rethrows -> R {
         try linePool.withValue(body)
     }
 }
