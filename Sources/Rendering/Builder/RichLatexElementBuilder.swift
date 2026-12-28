@@ -1,4 +1,8 @@
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 
 public struct RichMathRendering: Equatable, Sendable {
     let layoutType: any RichFormulaLayout.Type
@@ -19,7 +23,7 @@ public final class RichLatexElementBuilder: RichContentElementBuilding {
         let latex: String
         let pointSize: CGFloat
         let isBlock: Bool
-        let color: UIColor
+        let color: RichColor
     }
     private let lock = NSLock()
     private var layouts: [Key: any RichFormulaLayout] = [:]

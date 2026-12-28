@@ -1,4 +1,16 @@
 import XCTest
+#if os(macOS)
+import AppKit
+private final class TestLabel: NSTextField {
+    var text: String {
+        get { stringValue }
+        set { stringValue = newValue }
+    }
+}
+#else
+import UIKit
+private typealias TestLabel = UILabel
+#endif
 import MarkdownSyntax
 import RichTextView
 import RichTextViewMarkdown
@@ -176,7 +188,7 @@ final class RichMarkdownConvenienceTests: XCTestCase {
             display: .block,
             copyText: { $0.label },
             size: { _, context in CGSize(width: context.constrainedWidth, height: 44) },
-            makeView: { UILabel() },
+            makeView: { TestLabel() },
             updateView: { label, content in
                 label.text = content.label
                 updatedLabels.append(content.label)
@@ -197,7 +209,11 @@ final class RichMarkdownConvenienceTests: XCTestCase {
 
         // Resize view and verify automatic relayout preserves the custom registry.
         view.frame = CGRect(x: 0, y: 0, width: 200, height: 100)
+        #if os(macOS)
+        view.layoutSubtreeIfNeeded()
+        #else
         view.layoutIfNeeded()
+        #endif
         XCTAssertEqual(view.currentLayout?.constrainedSize.width, 200)
         XCTAssertEqual(view.currentLayout?.attachmentRunBoxes.first?.element.metrics.size.width, 200)
     }

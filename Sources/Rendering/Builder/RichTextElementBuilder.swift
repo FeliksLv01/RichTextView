@@ -1,4 +1,8 @@
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 
 public final class RichTextElementBuilder: RichContentElementBuilding {
     public let inputs = false
@@ -7,8 +11,8 @@ public final class RichTextElementBuilder: RichContentElementBuilding {
 
     public func build(node: RichContentNode, children: [RichElement], context: RichContentRenderContext) -> RichElement? {
         guard let content = node.content(as: RichTextContent.self) else { return nil }
-        let explicitForegroundColor = UIColor.richContentColor(content.style.foregroundColor)
-        let explicitBackgroundColor = UIColor.richContentColor(content.style.backgroundColor)
+        let explicitForegroundColor = RichColor.richContentColor(content.style.foregroundColor)
+        let explicitBackgroundColor = RichColor.richContentColor(content.style.backgroundColor)
         let font = displayFont(
             baseFont: content.style.code
                 ? context.configuration.inlineCode.font
@@ -50,24 +54,21 @@ public final class RichTextElementBuilder: RichContentElementBuilding {
         )
     }
 
-    private func displayFont(baseFont: UIFont, style: RichTextStyle) -> UIFont {
+    private func displayFont(baseFont: RichFont, style: RichTextStyle) -> RichFont {
         let pointSize = baseFont.pointSize * CGFloat(style.fontScale)
-        let font: UIFont
+        let font: RichFont
         if style.code {
-            let codeFont = baseFont.withSize(pointSize)
+            let codeFont = baseFont.richResized(to: pointSize)
             font = style.bold
-                ? UIFont.systemFont(ofSize: codeFont.pointSize, weight: .semibold)
+                ? RichFont.systemFont(ofSize: codeFont.pointSize, weight: .semibold)
                 : codeFont
         } else if style.bold {
-            font = UIFont.systemFont(ofSize: pointSize, weight: .bold)
+            font = RichFont.systemFont(ofSize: pointSize, weight: .bold)
         } else {
-            font = UIFont(descriptor: baseFont.fontDescriptor, size: pointSize)
+            font = baseFont.richResized(to: pointSize)
         }
         guard style.italic else { return font }
-        return UIFont(
-            descriptor: font.fontDescriptor.withMatrix(CGAffineTransform(a: 1, b: 0, c: 0.2, d: 1, tx: 0, ty: 0)),
-            size: font.pointSize
-        )
+        return font.richItalic
     }
 
     private func applyHighlights(
@@ -98,15 +99,15 @@ func richParagraphStyle(_ configuration: RichTextViewConfiguration) -> NSParagra
     return style
 }
 
-private extension UIColor {
-    static func richContentColor(_ rawValue: String?) -> UIColor? {
+private extension RichColor {
+    static func richContentColor(_ rawValue: String?) -> RichColor? {
         guard let value = rawValue?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else { return nil }
         return richContentHexColor(value)
             ?? richContentCSSColor(value)
             ?? richContentNamedColor(value)
     }
 
-    private static func richContentHexColor(_ value: String) -> UIColor? {
+    private static func richContentHexColor(_ value: String) -> RichColor? {
         var value = value
         if value.hasPrefix("#") { value.removeFirst() }
         guard value.count == 6 || value.count == 8,
@@ -116,10 +117,10 @@ private extension UIColor {
         let green = CGFloat((number >> (hasAlpha ? 16 : 8)) & 0xFF) / 255
         let blue = CGFloat((number >> (hasAlpha ? 8 : 0)) & 0xFF) / 255
         let alpha = hasAlpha ? CGFloat(number & 0xFF) / 255 : 1
-        return UIColor(red: red, green: green, blue: blue, alpha: alpha)
+        return RichColor(red: red, green: green, blue: blue, alpha: alpha)
     }
 
-    private static func richContentCSSColor(_ value: String) -> UIColor? {
+    private static func richContentCSSColor(_ value: String) -> RichColor? {
         let value = value.lowercased()
         guard value.hasPrefix("rgb(") || value.hasPrefix("rgba("),
               value.hasSuffix(")"),
@@ -139,7 +140,7 @@ private extension UIColor {
         let alpha = components.count == 4
             ? min(max(Double(components[3]) ?? 1, 0), 1)
             : 1
-        return UIColor(
+        return RichColor(
             red: CGFloat(red) / 255,
             green: CGFloat(green) / 255,
             blue: CGFloat(blue) / 255,
@@ -147,25 +148,25 @@ private extension UIColor {
         )
     }
 
-    private static func richContentNamedColor(_ value: String) -> UIColor? {
+    private static func richContentNamedColor(_ value: String) -> RichColor? {
         switch value.lowercased() {
-        case "label": UIColor.label
-        case "secondarylabel": UIColor.secondaryLabel
-        case "systemblue": UIColor.systemBlue
-        case "systemgreen": UIColor.systemGreen
-        case "systemorange": UIColor.systemOrange
-        case "systemred": UIColor.systemRed
-        case "systemyellow": UIColor.systemYellow
-        case "secondarysystemfill": UIColor.secondarySystemFill
-        case "secondarysystembackground": UIColor.secondarySystemBackground
-        case "black": UIColor(red: 0, green: 0, blue: 0, alpha: 1)
-        case "white": UIColor(red: 1, green: 1, blue: 1, alpha: 1)
-        case "red": UIColor(red: 1, green: 0, blue: 0, alpha: 1)
-        case "green": UIColor(red: 0, green: 128.0 / 255, blue: 0, alpha: 1)
-        case "blue": UIColor(red: 0, green: 0, blue: 1, alpha: 1)
-        case "gray", "grey": UIColor(red: 128.0 / 255, green: 128.0 / 255, blue: 128.0 / 255, alpha: 1)
-        case "yellow": UIColor(red: 1, green: 1, blue: 0, alpha: 1)
-        case "transparent": UIColor(red: 0, green: 0, blue: 0, alpha: 0)
+        case "label": RichColor.label
+        case "secondarylabel": RichColor.secondaryLabel
+        case "systemblue": RichColor.systemBlue
+        case "systemgreen": RichColor.systemGreen
+        case "systemorange": RichColor.systemOrange
+        case "systemred": RichColor.systemRed
+        case "systemyellow": RichColor.systemYellow
+        case "secondarysystemfill": RichColor.secondarySystemFill
+        case "secondarysystembackground": RichColor.secondarySystemBackground
+        case "black": RichColor(red: 0, green: 0, blue: 0, alpha: 1)
+        case "white": RichColor(red: 1, green: 1, blue: 1, alpha: 1)
+        case "red": RichColor(red: 1, green: 0, blue: 0, alpha: 1)
+        case "green": RichColor(red: 0, green: 128.0 / 255, blue: 0, alpha: 1)
+        case "blue": RichColor(red: 0, green: 0, blue: 1, alpha: 1)
+        case "gray", "grey": RichColor(red: 128.0 / 255, green: 128.0 / 255, blue: 128.0 / 255, alpha: 1)
+        case "yellow": RichColor(red: 1, green: 1, blue: 0, alpha: 1)
+        case "transparent": RichColor(red: 0, green: 0, blue: 0, alpha: 0)
         default: nil
         }
     }

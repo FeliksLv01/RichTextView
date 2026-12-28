@@ -1,3 +1,4 @@
+#if canImport(UIKit)
 import UIKit
 
 @MainActor
@@ -741,56 +742,8 @@ public final class RichTextView: UIView, RichRenderLayerDelegate {
         case let .attributedText(text):
             attributedText = applyingSimpleDefaults(to: text)
         }
-        let elements = makeSimpleElements(applyingActions(to: attributedText))
-        return RichElementSnapshot(root: RichContainerElement(
-            id: "simple-root",
-            children: elements
-        ))
-    }
-
-    private func makeSimpleElements(_ attributedText: NSAttributedString) -> [RichElement] {
-        var inlineImages: [(image: RichAttributedInlineImage, range: NSRange)] = []
-        attributedText.enumerateAttribute(
-            RichAttributedInlineImage.attributeName,
-            in: NSRange(location: 0, length: attributedText.length)
-        ) { value, range, _ in
-            guard let image = value as? RichAttributedInlineImage else { return }
-            inlineImages.append((image, range))
-        }
-        guard !inlineImages.isEmpty else {
-            return [makeSimpleTextElement(attributedText)]
-        }
-
-        var elements: [RichElement] = []
-        var location = 0
-        for (index, inlineImage) in inlineImages.enumerated() {
-            if inlineImage.range.location > location {
-                elements.append(makeSimpleTextElement(
-                    attributedText.attributedSubstring(from: NSRange(
-                        location: location,
-                        length: inlineImage.range.location - location
-                    )),
-                    id: "simple-text-before-image-\(index)",
-                    display: .inline
-                ))
-            }
-            elements.append(inlineImage.image.element(
-                id: "simple-inline-image-\(index)-\(inlineImage.image.id)",
-                action: RichAction.from(attributes: attributedText.attributes(at: inlineImage.range.location, effectiveRange: nil)) ?? inlineImage.image.action
-            ))
-            location = NSMaxRange(inlineImage.range)
-        }
-        if location < attributedText.length {
-            elements.append(makeSimpleTextElement(
-                attributedText.attributedSubstring(from: NSRange(
-                    location: location,
-                    length: attributedText.length - location
-                )),
-                id: "simple-text-after-image",
-                display: .inline
-            ))
-        }
-        return elements
+        return RichElementSnapshot(attributedText: applyingActions(to: attributedText),
+                                   numberOfLines: numberOfLines, lineBreakMode: lineBreakMode)
     }
 
     private func applyingActions(to text: NSAttributedString) -> NSAttributedString {
@@ -800,20 +753,6 @@ public final class RichTextView: UIView, RichRenderLayerDelegate {
             result.addAttribute(.richAction, value: entry.action, range: entry.range)
         }
         return result
-    }
-
-    private func makeSimpleTextElement(
-        _ text: NSAttributedString,
-        id: String = "simple-text",
-        display: RichElementDisplay = .block
-    ) -> RichTextElement {
-        RichTextElement(
-            id: id,
-            attributedText: text,
-            maximumNumberOfLines: numberOfLines,
-            lineBreakMode: lineBreakMode,
-            display: display
-        )
     }
 
     private func removeTextActions(intersecting range: NSRange) {
@@ -993,3 +932,4 @@ private final class RichContentTapDelegate: NSObject, UIGestureRecognizerDelegat
         return otherView !== host && otherView.isDescendant(of: host)
     }
 }
+#endif

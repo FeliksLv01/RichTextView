@@ -1,4 +1,8 @@
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 
 public struct RichContentElementBuilderRegistry {
     let token = UUID()
@@ -70,13 +74,13 @@ public extension RichContentElementBuilderRegistry {
         })
     }
 
-    /// Registers a custom ``UIView``-backed attachment node in a single call.
-    func registeringView<Content: RichContentNodeContent, View: UIView>(
+    /// Registers a custom ``RichPlatformView``-backed attachment node in a single call.
+    func registeringView<Content: RichContentNodeContent, View: RichPlatformView>(
         _ nodeType: RichContentNodeType,
         content: Content.Type = Content.self,
         display: RichElementDisplay = .block,
         verticalAlignment: RichVerticalAlignment = .center,
-        padding: UIEdgeInsets = .zero,
+        padding: RichEdgeInsets = .zero,
         isSelectable: Bool = false,
         copyText: ((Content) -> String?)? = nil,
         accessibilityLabel: ((Content) -> String?)? = nil,
@@ -134,7 +138,7 @@ private struct RichClosureElementBuilder: RichContentElementBuilding {
     }
 }
 
-private final class RichClosureAttachmentViewProvider<Content, View: UIView>: RichAttachmentViewProvider {
+private final class RichClosureAttachmentViewProvider<Content, View: RichPlatformView>: RichAttachmentViewProvider {
     private let content: Content
     private let make: @MainActor () -> View
     private let update: @MainActor (View, Content) -> Void
@@ -153,18 +157,18 @@ private final class RichClosureAttachmentViewProvider<Content, View: UIView>: Ri
     }
 
     @MainActor
-    func makeView() -> UIView {
+    func makeView() -> RichPlatformView {
         make()
     }
 
     @MainActor
-    func updateView(_ view: UIView) {
+    func updateView(_ view: RichPlatformView) {
         guard let typedView = view as? View else { return }
         update(typedView, content)
     }
 
     @MainActor
-    func prepareForReuse(_ view: UIView) {
+    func prepareForReuse(_ view: RichPlatformView) {
         guard let typedView = view as? View else { return }
         reuse?(typedView)
     }

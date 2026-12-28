@@ -1,4 +1,8 @@
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 
 public struct RichActionEvent: Hashable, Sendable {
     public enum Trigger: Hashable, Sendable {
@@ -92,10 +96,10 @@ public enum RichInitialSelectionPolicy: Sendable {
 @MainActor
 public struct RichSelectionMenuAction {
     public let title: String
-    public let image: UIImage?
+    public let image: RichImage?
     public let perform: () -> Void
 
-    public init(title: String, image: UIImage?, perform: @escaping () -> Void) {
+    public init(title: String, image: RichImage?, perform: @escaping () -> Void) {
         self.title = title
         self.image = image
         self.perform = perform

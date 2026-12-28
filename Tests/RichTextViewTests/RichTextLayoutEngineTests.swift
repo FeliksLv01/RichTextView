@@ -1,3 +1,4 @@
+#if canImport(UIKit)
 import CoreText
 import UIKit
 import XCTest
@@ -642,47 +643,49 @@ final class RichTextLayoutEngineTests: XCTestCase {
         XCTAssertFalse(rects.isEmpty)
     }
 
-    func testCoreTextLinesAndBadgeReuseOnlyTheCurrentSecondaryThread() throws {
+    func testCoreTextLinesAndBadgeReuseAcrossThreadsAndIsolateConcurrentUse() throws {
         let layout = try Self.makeThreadIsolationLayout()
         let badge = try XCTUnwrap(layout.attributedText.attribute(
             RichCoreTextAttribute.inlineTextBadge, at: 0, effectiveRange: nil
         ) as? RichInlineTextBadge)
 
-        @Sendable func currentLines() -> [CTLine] {
-            let lines = layout.linesForCurrentThread()
-            XCTAssertEqual(lines.count, 2)
-            let runs = lines.last.flatMap { CTLineGetGlyphRuns($0) as? [CTRun] }
-            XCTAssertTrue(runs?.contains { run in
-                (CTRunGetAttributes(run) as NSDictionary)[RichCoreTextAttribute.truncationToken] != nil
-            } == true)
-            return lines + [badge.lineForCurrentThread()]
+        @Sendable func borrowedIDs() -> [ObjectIdentifier] {
+            layout.withLines { lines in
+                XCTAssertEqual(lines.count, 2)
+                let runs = lines.last.flatMap { CTLineGetGlyphRuns($0) as? [CTRun] }
+                XCTAssertTrue(runs?.contains { run in
+                    (CTRunGetAttributes(run) as NSDictionary)[RichCoreTextAttribute.truncationToken] != nil
+                } == true)
+                return lines.map(ObjectIdentifier.init) + [badge.withLine(ObjectIdentifier.init)]
+            }
         }
 
-        // Keep previous instances alive so an allocator cannot recycle their addresses.
-        let original = currentLines()
-        let finished = expectation(description: "First worker revisited the evicted slot")
+        // Serial cross-thread access reuses the pre-typeset CTLine instances without re-typesetting.
+        let originalIDs = borrowedIDs()
+        let serialDone = DispatchSemaphore(value: 0)
+        nonisolated(unsafe) var serialIDs: [ObjectIdentifier] = []
         Thread.detachNewThread {
-            defer { finished.fulfill() }
-            let first = currentLines()
-            let firstIDs = first.map(ObjectIdentifier.init)
-            XCTAssertTrue(Set(firstIDs).isDisjoint(with: original.map(ObjectIdentifier.init)))
-            XCTAssertEqual(firstIDs, currentLines().map(ObjectIdentifier.init))
+            serialIDs = borrowedIDs()
+            serialDone.signal()
+        }
+        XCTAssertEqual(serialDone.wait(timeout: .now() + 5), .success)
+        XCTAssertEqual(serialIDs, originalIDs)
 
-            let replaced = DispatchSemaphore(value: 0)
-            Thread.detachNewThread {
-                let second = currentLines()
-                let secondIDs = second.map(ObjectIdentifier.init)
-                XCTAssertTrue(Set(secondIDs).isDisjoint(with: original.map(ObjectIdentifier.init) + firstIDs))
-                XCTAssertEqual(secondIDs, currentLines().map(ObjectIdentifier.init))
-                replaced.signal()
-            }
-            XCTAssertEqual(replaced.wait(timeout: .now() + 5), .success)
-            withExtendedLifetime(first) {
-                XCTAssertTrue(Set(firstIDs).isDisjoint(with: currentLines().map(ObjectIdentifier.init)))
+        // True concurrent access checks out disjoint CTLine instances so no CTLine is shared simultaneously.
+        let concurrentDone = DispatchSemaphore(value: 0)
+        nonisolated(unsafe) var disjoint = false
+        layout.withLines { heldLines in
+            badge.withLine { heldBadgeLine in
+                let heldIDs = Set(heldLines.map(ObjectIdentifier.init) + [ObjectIdentifier(heldBadgeLine)])
+                Thread.detachNewThread {
+                    let otherIDs = Set(borrowedIDs())
+                    disjoint = heldIDs.isDisjoint(with: otherIDs)
+                    concurrentDone.signal()
+                }
+                XCTAssertEqual(concurrentDone.wait(timeout: .now() + 5), .success)
             }
         }
-        wait(for: [finished], timeout: 10)
-        XCTAssertEqual(original.map(ObjectIdentifier.init), currentLines().map(ObjectIdentifier.init))
+        XCTAssertTrue(disjoint)
     }
 
     @MainActor
@@ -970,3 +973,4 @@ private final class CountingAttachmentProvider: RichAttachmentViewProvider {
         updateCount += 1
     }
 }
+#endif

@@ -1,3 +1,4 @@
+#if canImport(UIKit)
 import UIKit
 
 // Digests include attribute boundaries and values. NSAttributedString.hash alone
@@ -861,3 +862,4 @@ final class RichRenderLayer: CALayer {
         }
     }
 }
+#endif

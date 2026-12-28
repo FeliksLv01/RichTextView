@@ -2,7 +2,14 @@ import CoreGraphics
 import Foundation
 import MarkdownSyntax
 import RichTextView
+#if os(macOS)
+import AppKit
+private extension RichTextView {
+    var traitCollection: RichAppearance { effectiveAppearance.name }
+}
+#else
 import UIKit
+#endif
 
 /// Configuration for a high-level ``RichMarkdownStreamSession``.
 public struct RichMarkdownStreamOptions {
@@ -137,7 +144,12 @@ public final class RichMarkdownStreamSession {
     private func startDisplayLinkIfNeeded() {
         guard displayLink == nil, !isComplete, !isCancelled else { return }
         let proxy = DisplayLinkProxy(target: self)
+        #if os(macOS)
+        // A detached view does not receive display ticks during prelayout.
+        guard let link = (view?.window?.screen ?? NSScreen.main)?.displayLink(target: proxy, selector: #selector(DisplayLinkProxy.tick(_:))) else { return }
+        #else
         let link = CADisplayLink(target: proxy, selector: #selector(DisplayLinkProxy.tick(_:)))
+        #endif
         link.add(to: .main, forMode: .common)
         displayLinkProxy = proxy
         displayLink = link
@@ -215,7 +227,7 @@ private actor Pipeline {
     private struct RenderedState: Equatable {
         let document: RichContentDocument
         let width: CGFloat
-        let traits: UITraitCollection
+        let traits: RichAppearance
         let isComplete: Bool
         let resolverInputs: AnyHashable?
     }
@@ -243,7 +255,7 @@ private actor Pipeline {
         chunks: [(text: String, isFinal: Bool)],
         at timestamp: TimeInterval?,
         width: CGFloat,
-        traits: UITraitCollection
+        traits: RichAppearance
     ) -> RichMarkdownStreamUpdate? {
         for chunk in chunks {
             let update = stream.append(chunk.text, isFinal: chunk.isFinal)
@@ -284,9 +296,11 @@ private actor Pipeline {
                 constrainedWidth: width,
                 configuration: configuration,
                 resolver: resolver,
-                streaming: !complete
+                streaming: !complete,
+                traits: traits
             ).snapshot
-            layout = engine.layout(snapshot: snapshot, constrainedTo: CGSize(width: width, height: .greatestFiniteMagnitude))
+            layout = engine.layout(snapshot: snapshot, constrainedTo: CGSize(width: width, height: .greatestFiniteMagnitude),
+                                   traits: traits)
         }
         guard let layout else { return nil }
         lastRendered = target

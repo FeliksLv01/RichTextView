@@ -1,5 +1,9 @@
 
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 
 public struct RichContentRenderResult: Sendable {
     public let snapshot: RichElementSnapshot
@@ -28,7 +32,7 @@ public final class RichContentRenderer {
     private let lock = NSRecursiveLock()
     private var entries: [String: Entry] = [:]
     private var previousConfiguration: RichTextViewConfiguration?
-    private var previousTraits: UITraitCollection?
+    private var previousTraits: RichAppearance?
     private var previousStreaming = false
     private var previousWidth: CGFloat?
     private var previousResolverKey: AnyHashable?
@@ -59,13 +63,26 @@ public final class RichContentRenderer {
         resolver: (any RichContentPresentationResolving)? = nil,
         streaming: Bool = false
     ) -> RichContentRenderResult {
+        render(document: document, constrainedWidth: constrainedWidth, configuration: configuration,
+               resolver: resolver, streaming: streaming, traits: RichAppearance.richCurrent)
+    }
+
+    package func render(
+        document: RichContentDocument,
+        constrainedWidth: CGFloat,
+        configuration: RichTextViewConfiguration,
+        resolver: (any RichContentPresentationResolving)?,
+        streaming: Bool,
+        traits: RichAppearance?
+    ) -> RichContentRenderResult {
         lock.lock()
         defer { lock.unlock() }
         let resolverKey = resolver.map { AnyHashable($0.inputs) }
         let resolverType = resolver.map { ObjectIdentifier(type(of: $0)) }
-        let reusable = (resolver == nil || resolverKey != nil) && configuration.textForegroundColorResolver == nil
+        let reusable = traits != nil && (resolver == nil || resolverKey != nil) && configuration.textForegroundColorResolver == nil
             && configuration.leadingElements.isEmpty
-        if !reusable || previousStreaming != streaming || previousResolverKey != resolverKey || previousResolverType != resolverType || previousWidth != constrainedWidth || previousTraits != UITraitCollection.current
+        if !reusable || previousStreaming != streaming || previousResolverKey != resolverKey || previousResolverType != resolverType
+            || previousWidth != constrainedWidth || previousTraits != traits
             || previousConfiguration?.matchesForReuse(configuration) != true {
             entries.removeAll()
         }
@@ -73,7 +90,7 @@ public final class RichContentRenderer {
         previousResolverKey = resolverKey
         previousResolverType = resolverType
         previousWidth = constrainedWidth
-        previousTraits = UITraitCollection.current
+        previousTraits = traits
         previousConfiguration = configuration
         visited.removeAll(keepingCapacity: true)
         defer {

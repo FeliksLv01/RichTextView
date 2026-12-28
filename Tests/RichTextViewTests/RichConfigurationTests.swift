@@ -1,3 +1,4 @@
+#if canImport(UIKit)
 import XCTest
 @testable import RichTextView
 import RichTextViewHighlighting
@@ -139,3 +140,4 @@ final class RichConfigurationTests: XCTestCase {
         XCTAssertEqual(firstFont(try block(in: view)), font.withSize(15))
     }
 }
+#endif

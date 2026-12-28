@@ -1,4 +1,8 @@
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 
 public enum RichElementDisplay: Sendable {
     case inline
@@ -22,21 +26,21 @@ public struct RichContainerInsets: Hashable, Sendable {
 }
 
 public enum RichContainerDecoration: @unchecked Sendable {
-    case background(color: UIColor, cornerRadius: CGFloat)
-    case topRoundedBackground(color: UIColor, cornerRadius: CGFloat)
-    case borderedBackground(color: UIColor, cornerRadius: CGFloat, borderColor: UIColor, borderWidth: CGFloat)
-    case verticalGradient(topColor: UIColor, bottomColor: UIColor)
-    case leadingRule(color: UIColor, width: CGFloat)
+    case background(color: RichColor, cornerRadius: CGFloat)
+    case topRoundedBackground(color: RichColor, cornerRadius: CGFloat)
+    case borderedBackground(color: RichColor, cornerRadius: CGFloat, borderColor: RichColor, borderWidth: CGFloat)
+    case verticalGradient(topColor: RichColor, bottomColor: RichColor)
+    case leadingRule(color: RichColor, width: CGFloat)
     case listMarker(attributedText: NSAttributedString, width: CGFloat)
-    case horizontalRule(color: UIColor)
+    case horizontalRule(color: RichColor)
 }
 
 final class RichVerticalGradientElement: RichElement, @unchecked Sendable {
-    let topColor: UIColor
-    let bottomColor: UIColor
+    let topColor: RichColor
+    let bottomColor: RichColor
     let extent: CGFloat
 
-    init(id: String, topColor: UIColor, bottomColor: UIColor, extent: CGFloat) {
+    init(id: String, topColor: RichColor, bottomColor: RichColor, extent: CGFloat) {
         self.topColor = topColor
         self.bottomColor = bottomColor
         self.extent = max(0, extent)
@@ -122,13 +126,13 @@ public final class RichBreakElement: RichElement, @unchecked Sendable {
 }
 
 public final class RichDividerElement: RichElement, @unchecked Sendable {
-    public let color: UIColor
+    public let color: RichColor
     public let lineHeight: CGFloat
     public let extent: CGFloat
 
     public init(
         id: String,
-        color: UIColor,
+        color: RichColor,
         lineHeight: CGFloat = 1,
         extent: CGFloat = 9
     ) {

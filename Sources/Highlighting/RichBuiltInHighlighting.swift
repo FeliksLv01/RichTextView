@@ -1,12 +1,20 @@
 import Foundation
 import RichTextView
 import SyntaxHighlightKit
+#if canImport(UIKit)
 import UIKit
+#endif
 
 final class RichSyntaxHighlighter: RichCodeBlockHighlighter, @unchecked Sendable {
     let theme: RichCodeBlockStyle.Theme
-    let font: UIFont
+    let font: RichFont
+    #if os(macOS)
+    private let palette: MacCodePalette?
+    private let memoryPressure: DispatchSourceMemoryPressure
+    #else
     private let palette: HighlightPalette?
+    private var memoryObserver: NSObjectProtocol?
+    #endif
 
     private enum Key: Hashable {
         case complete(String, Data)
@@ -25,25 +33,37 @@ final class RichSyntaxHighlighter: RichCodeBlockHighlighter, @unchecked Sendable
     private let limit: Int
     private var cache: [Key: Entry] = [:]
     private var counter: UInt64 = 0
-    private var memoryObserver: NSObjectProtocol?
 
-    init(theme: RichCodeBlockStyle.Theme, font: UIFont, maximumCachedCodeBlocks: Int = 64) {
+    init(theme: RichCodeBlockStyle.Theme, font: RichFont, maximumCachedCodeBlocks: Int = 64) {
         self.theme = theme
         self.font = font
-        palette = HighlightPalette(rawValue: theme.name)
         limit = max(1, maximumCachedCodeBlocks)
+        #if os(macOS)
+        palette = MacCodePalette(name: theme.name, font: font)
+        memoryPressure = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: queue)
+        memoryPressure.setEventHandler { [weak self] in self?.clearCache() }
+        memoryPressure.activate()
+        #else
+        palette = HighlightPalette(rawValue: theme.name)
         memoryObserver = NotificationCenter.default.addObserver(
             forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: nil
         ) { [weak self] _ in
-            self?.queue.async { [weak self] in
-                self?.cache.removeAll()
-                Self.highlighter?.clearCache()
-            }
+            self?.queue.async { [weak self] in self?.clearCache() }
         }
+        #endif
     }
 
     deinit {
+        #if os(macOS)
+        memoryPressure.cancel()
+        #else
         if let memoryObserver { NotificationCenter.default.removeObserver(memoryObserver) }
+        #endif
+    }
+
+    private func clearCache() {
+        cache.removeAll()
+        Self.highlighter?.clearCache()
     }
 
     func presentation(
@@ -83,14 +103,23 @@ final class RichSyntaxHighlighter: RichCodeBlockHighlighter, @unchecked Sendable
                     chunk = code
                     stream = highlighter.makeStream(language: name)
                 }
+                #if os(macOS)
+                let tokens = try? stream?.append(chunk)
+                text = tokens.map { palette.render(code, tokens: $0) }
+                #else
                 text = try? stream?.appendAttributedString(chunk, palette: palette, font: font)
+                #endif
             } else {
                 if let previous {
                     cache[key]?.access = counter
                     return previous.block
                 }
                 stream = nil
+                #if os(macOS)
+                text = try? palette.render(code, tokens: highlighter.tokens(for: code, language: name))
+                #else
                 text = try? highlighter.attributedString(for: code, language: name, palette: palette, font: font)
+                #endif
             }
 
             guard let text, text.string.utf8.elementsEqual(code.utf8) else {

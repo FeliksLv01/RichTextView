@@ -1,24 +1,28 @@
-@preconcurrency import CoreText
+import CoreText
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 
 final class RichInlineImageAttachment: Sendable {
     let identifier: String
-    let image: UIImage?
+    let image: RichImage?
     let size: CGSize
-    let contentInsets: UIEdgeInsets
-    let contentMode: UIView.ContentMode
-    let tintColor: UIColor?
+    let contentInsets: RichEdgeInsets
+    let contentMode: RichImageContentMode
+    let tintColor: RichColor?
     let ascent: CGFloat
     let descent: CGFloat
 
     init(
         identifier: String,
-        image: UIImage?,
+        image: RichImage?,
         size: CGSize,
-        contentInsets: UIEdgeInsets,
-        font: UIFont,
-        contentMode: UIView.ContentMode,
-        tintColor: UIColor?
+        contentInsets: RichEdgeInsets,
+        font: RichFont,
+        contentMode: RichImageContentMode,
+        tintColor: RichColor?
     ) {
         self.identifier = identifier
         self.image = image
@@ -32,18 +36,39 @@ final class RichInlineImageAttachment: Sendable {
     }
 }
 
-final class RichInlineTextBadge: @unchecked Sendable {
-    private let attributedText: NSAttributedString
-    private let originThreadID = UInt(bitPattern: pthread_self())
-    private let originLine: CTLine
+final class ExclusiveCoreTextPool<Value>: @unchecked Sendable {
     private let lock = NSLock()
-    private var secondaryLine: (threadID: UInt, line: CTLine)?
+    private var idle: [Value]
+    private let maxIdle: Int
+    private let makeValue: () -> Value
 
-    let backgroundColor: UIColor
-    let contentInsets: UIEdgeInsets
-    let outerInsets: UIEdgeInsets
+    init(initial: Value, maxIdle: Int = 2, makeValue: @escaping () -> Value) {
+        self.idle = [initial]
+        self.maxIdle = max(1, maxIdle)
+        self.makeValue = makeValue
+    }
+
+    func withValue<R: Sendable>(_ body: (Value) throws -> R) rethrows -> R {
+        let value = lock.withLock { idle.popLast() } ?? makeValue()
+        defer {
+            lock.withLock {
+                if idle.count < maxIdle {
+                    idle.append(value)
+                }
+            }
+        }
+        return try body(value)
+    }
+}
+
+final class RichInlineTextBadge: @unchecked Sendable {
+    private let linePool: ExclusiveCoreTextPool<CTLine>
+
+    let backgroundColor: RichColor
+    let contentInsets: RichEdgeInsets
+    let outerInsets: RichEdgeInsets
     let cornerRadius: CGFloat
-    let borderColor: UIColor?
+    let borderColor: RichColor?
     let borderWidth: CGFloat
     let size: CGSize
     let textDescent: CGFloat
@@ -52,10 +77,10 @@ final class RichInlineTextBadge: @unchecked Sendable {
 
     init(
         attributedText: NSAttributedString,
-        contentInsets: UIEdgeInsets,
-        outerInsets: UIEdgeInsets,
+        contentInsets: RichEdgeInsets,
+        outerInsets: RichEdgeInsets,
         cornerRadius: CGFloat,
-        borderColor: UIColor? = nil,
+        borderColor: RichColor? = nil,
         borderWidth: CGFloat = 0,
         baselineOffset: CGFloat
     ) {
@@ -63,19 +88,22 @@ final class RichInlineTextBadge: @unchecked Sendable {
         let attributes = attributedText.length > 0
             ? attributedText.attributes(at: 0, effectiveRange: nil)
             : [:]
-        backgroundColor = attributes[.backgroundColor] as? UIColor ?? .clear
+        backgroundColor = attributes[.backgroundColor] as? RichColor ?? .clear
         mutableText.removeAttribute(.backgroundColor, range: NSRange(location: 0, length: mutableText.length))
         self.contentInsets = contentInsets
         self.outerInsets = outerInsets
         self.cornerRadius = max(0, cornerRadius)
         self.borderColor = borderColor
         self.borderWidth = max(0, borderWidth)
-        self.attributedText = mutableText.copy() as! NSAttributedString
-        originLine = CTLineCreateWithAttributedString(self.attributedText)
+        let copiedText = mutableText.copy() as! NSAttributedString
+        let initialLine = CTLineCreateWithAttributedString(copiedText)
+        linePool = ExclusiveCoreTextPool(initial: initialLine) {
+            CTLineCreateWithAttributedString(copiedText)
+        }
         var ascent: CGFloat = 0
         var descent: CGFloat = 0
         var leading: CGFloat = 0
-        let width = CGFloat(CTLineGetTypographicBounds(originLine, &ascent, &descent, &leading))
+        let width = CGFloat(CTLineGetTypographicBounds(initialLine, &ascent, &descent, &leading))
         textDescent = descent
         let naturalAscent = ascent + leading + contentInsets.top + outerInsets.top
         let naturalDescent = descent + contentInsets.bottom + outerInsets.bottom
@@ -87,16 +115,8 @@ final class RichInlineTextBadge: @unchecked Sendable {
         )
     }
 
-    func lineForCurrentThread() -> CTLine {
-        let threadID = UInt(bitPattern: pthread_self())
-        if threadID == originThreadID { return originLine }
-        if let cached = lock.withLock({ secondaryLine?.threadID == threadID ? secondaryLine?.line : nil }) {
-            return cached
-        }
-
-        let line = CTLineCreateWithAttributedString(attributedText)
-        lock.withLock { secondaryLine = (threadID, line) }
-        return line
+    func withLine<R: Sendable>(_ body: (CTLine) throws -> R) rethrows -> R {
+        try linePool.withValue(body)
     }
 }
 
@@ -105,7 +125,7 @@ final class RichInlineViewAttachment: Sendable {
     let ascent: CGFloat
     let descent: CGFloat
 
-    init(metrics: RichAttachmentMetrics, font: UIFont) {
+    init(metrics: RichAttachmentMetrics, font: RichFont) {
         size = metrics.occupiedSize
         switch metrics.verticalAlignment {
         case .center:
@@ -139,7 +159,7 @@ enum RichCoreTextAttribute {
 enum RichInlineRunFactory {
     static func viewAttachment(
         metrics: RichAttachmentMetrics,
-        font: UIFont
+        font: RichFont
     ) -> NSAttributedString {
         let attachment = RichInlineViewAttachment(
             metrics: metrics,
@@ -175,19 +195,19 @@ enum RichInlineRunFactory {
             attributes: [
                 kCTRunDelegateAttributeName as NSAttributedString.Key: delegate,
                 RichCoreTextAttribute.inlineViewAttachment: attachment,
-                .foregroundColor: UIColor.clear
+                .foregroundColor: RichColor.clear
             ]
         )
     }
 
     static func image(
         identifier: String,
-        image: UIImage?,
+        image: RichImage?,
         size: CGSize,
-        contentInsets: UIEdgeInsets,
-        font: UIFont,
-        contentMode: UIView.ContentMode,
-        tintColor: UIColor?
+        contentInsets: RichEdgeInsets,
+        font: RichFont,
+        contentMode: RichImageContentMode,
+        tintColor: RichColor?
     ) -> NSAttributedString {
         let attachment = RichInlineImageAttachment(
             identifier: identifier,
@@ -221,17 +241,17 @@ enum RichInlineRunFactory {
             attributes: [
                 kCTRunDelegateAttributeName as NSAttributedString.Key: delegate,
                 RichCoreTextAttribute.inlineImage: attachment,
-                .foregroundColor: UIColor.clear
+                .foregroundColor: RichColor.clear
             ]
         )
     }
 
     static func textBadge(
         attributedText: NSAttributedString,
-        contentInsets: UIEdgeInsets,
-        outerInsets: UIEdgeInsets,
+        contentInsets: RichEdgeInsets,
+        outerInsets: RichEdgeInsets,
         cornerRadius: CGFloat,
-        borderColor: UIColor? = nil,
+        borderColor: RichColor? = nil,
         borderWidth: CGFloat = 0,
         baselineOffset: CGFloat
     ) -> NSAttributedString {
@@ -267,7 +287,7 @@ enum RichInlineRunFactory {
             attributes: [
                 kCTRunDelegateAttributeName as NSAttributedString.Key: delegate,
                 RichCoreTextAttribute.inlineTextBadge: badge,
-                .foregroundColor: UIColor.clear
+                .foregroundColor: RichColor.clear
             ]
         )
     }
@@ -277,8 +297,8 @@ enum RichImageDrawing {
     static func fittedRect(
         imageSize: CGSize,
         in rect: CGRect,
-        contentInsets: UIEdgeInsets,
-        contentMode: UIView.ContentMode
+        contentInsets: RichEdgeInsets,
+        contentMode: RichImageContentMode
     ) -> CGRect {
         let contentRect = rect.inset(by: contentInsets)
         guard contentRect.width > 0,
@@ -299,7 +319,7 @@ enum RichImageDrawing {
     static func draw(
         _ image: CGImage,
         in rect: CGRect,
-        tintColor: UIColor?,
+        tintColor: RichColor?,
         context: CGContext
     ) {
         guard let tintColor else {

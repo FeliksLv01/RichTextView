@@ -1,3 +1,4 @@
+#if canImport(UIKit)
 import RichTextView
 import UIKit
 import iosMath
@@ -42,3 +43,4 @@ final class RichLatexLayout: RichFormulaLayout, @unchecked Sendable {
         display.draw(context)
     }
 }
+#endif

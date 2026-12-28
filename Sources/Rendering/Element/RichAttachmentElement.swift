@@ -1,4 +1,8 @@
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 
 public enum RichVerticalAlignment: Sendable {
     case top
@@ -9,12 +13,12 @@ public enum RichVerticalAlignment: Sendable {
 
 public struct RichAttachmentMetrics: Equatable, Sendable {
     public let size: CGSize
-    public let padding: UIEdgeInsets
+    public let padding: RichEdgeInsets
     public let verticalAlignment: RichVerticalAlignment
 
     public init(
         size: CGSize,
-        padding: UIEdgeInsets = .zero,
+        padding: RichEdgeInsets = .zero,
         verticalAlignment: RichVerticalAlignment = .center
     ) {
         self.size = size
@@ -33,21 +37,21 @@ public struct RichAttachmentMetrics: Equatable, Sendable {
 public protocol RichAttachmentViewProvider: AnyObject {
     /// Creates the view. The attachment manager calls updateView once before mounting it.
     @MainActor
-    func makeView() -> UIView
+    func makeView() -> RichPlatformView
     @MainActor
-    func updateView(_ view: UIView)
+    func updateView(_ view: RichPlatformView)
     @MainActor
-    func prepareForReuse(_ view: UIView)
+    func prepareForReuse(_ view: RichPlatformView)
 }
 
 public extension RichAttachmentViewProvider {
     @MainActor
-    func prepareForReuse(_ view: UIView) {}
+    func prepareForReuse(_ view: RichPlatformView) {}
 }
 
 public final class RichAttachmentElement: RichElement, @unchecked Sendable {
     public let metrics: RichAttachmentMetrics
-    public let font: UIFont?
+    public let font: RichFont?
     public let reuseIdentifier: String
     public let provider: any RichAttachmentViewProvider
     public let copyText: String?
@@ -57,7 +61,7 @@ public final class RichAttachmentElement: RichElement, @unchecked Sendable {
     public init(
         id: String,
         metrics: RichAttachmentMetrics,
-        font: UIFont? = nil,
+        font: RichFont? = nil,
         reuseIdentifier: String,
         provider: any RichAttachmentViewProvider,
         copyText: String? = nil,

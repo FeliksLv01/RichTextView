@@ -1,3 +1,4 @@
+#if canImport(UIKit)
 import UIKit
 
 struct RichSelectionHighlightRect: Equatable {
@@ -176,3 +177,4 @@ enum RichSelectionWindowCoordinator {
         if owners.object(forKey: window) === controller { owners.removeObject(forKey: window) }
     }
 }
+#endif

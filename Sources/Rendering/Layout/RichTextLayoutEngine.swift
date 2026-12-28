@@ -1,4 +1,8 @@
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 
 public final class RichTextLayoutEngine: @unchecked Sendable {
     public static let shared = RichTextLayoutEngine(cacheCapacity: 128)
@@ -59,7 +63,7 @@ public final class RichTextLayoutEngine: @unchecked Sendable {
         self.cacheCapacity = max(1, cacheCapacity)
         let bytesPerEntry = 16 * 1_024
         costLimit = min(self.cacheCapacity, Int.max / bytesPerEntry) * bytesPerEntry
-        cacheObservers = [UIApplication.didReceiveMemoryWarningNotification, UIApplication.didEnterBackgroundNotification].map { name in
+        cacheObservers = RichPlatform.cacheNotifications.map { name in
             NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { [weak self] _ in
                 self?.removeAllCachedLayouts()
             }
@@ -614,7 +618,7 @@ public final class RichTextLayoutEngine: @unchecked Sendable {
                 let attachment = RichInlineRunFactory.viewAttachment(
                     metrics: attachmentElement.metrics,
                     font: attachmentElement.font
-                        ?? UIFont.systemFont(ofSize: UIFont.systemFontSize)
+                        ?? RichFont.systemFont(ofSize: RichFont.systemFontSize)
                 )
                 let range = NSRange(
                     location: text.length,
@@ -816,7 +820,7 @@ extension RichTextLayoutEngine {
 
         private let engine: RichTextLayoutEngine
         private var previous: RichTextLayout?
-        private var traits: UITraitCollection?
+        private var traits: RichAppearance?
         private var boundaries: [Boundary] = []
 
         public init(engine: RichTextLayoutEngine = .shared) {
@@ -830,9 +834,13 @@ extension RichTextLayoutEngine {
         }
 
         public func layout(snapshot: RichElementSnapshot, constrainedTo size: CGSize) -> RichTextLayout {
+            layout(snapshot: snapshot, constrainedTo: size, traits: RichAppearance.richCurrent)
+        }
+
+        package func layout(snapshot: RichElementSnapshot, constrainedTo size: CGSize, traits: RichAppearance?) -> RichTextLayout {
             let root = snapshot.root
             // Adjacent inline elements share a line. Only resume at independent block boundaries.
-            guard size.width > 0, root.display == .block, root.contentInsets == .zero,
+            guard let traits, size.width > 0, root.display == .block, root.contentInsets == .zero,
                   root.decoration == nil, root.codeBlockText == nil,
                   root.children.allSatisfy({ $0.display == .block }) else {
                 reset()
@@ -842,7 +850,7 @@ extension RichTextLayoutEngine {
             var start = 0
             var code: [String: String] = [:]
             if let previous, let old = previous.snapshot?.root, old.id == root.id,
-               previous.constrainedSize == size, old.spacing == root.spacing, traits == UITraitCollection.current {
+               previous.constrainedSize == size, old.spacing == root.spacing, self.traits == traits {
                 for (a, b) in zip(old.children, root.children) {
                     guard a === b else { break }
                     code.merge(boundaries[start].code) { _, new in new }
@@ -875,7 +883,7 @@ extension RichTextLayoutEngine {
                 runBoxes: state.runBoxes, lines: state.lines, codeBlockTextByID: code,
                 codeBlockSelectionBoxes: state.codeBlockSelectionBoxes, snapshot: snapshot)
             previous = result
-            traits = UITraitCollection.current
+            self.traits = traits
             return result
         }
     }

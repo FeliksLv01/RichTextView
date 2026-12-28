@@ -1,4 +1,8 @@
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 
 final class RichCodeBlockElement: RichElement, @unchecked Sendable {
     private let maximumVisibleLines = 15
@@ -10,8 +14,8 @@ final class RichCodeBlockElement: RichElement, @unchecked Sendable {
     let isStreaming: Bool
     let overflowBehavior: RichCodeBlockOverflowBehavior
     let insets: RichContainerInsets
-    let backgroundColor: UIColor
-    let textColor: UIColor
+    let backgroundColor: RichColor
+    let textColor: RichColor
     let cornerRadius: CGFloat
     let action: RichAction?
     let copyAction: RichAction
@@ -108,9 +112,9 @@ final class RichCodeBlockElement: RichElement, @unchecked Sendable {
             let viewAll = RichAnchorElement(
                 id: "\(id)/view-all",
                 attributedText: NSAttributedString(
-                    string: localizedString("rich_code_view_full"),
+                    string: Self.viewFullTitle,
                     attributes: [
-                        .font: UIFont.systemFont(ofSize: 13, weight: .semibold),
+                        .font: RichFont.systemFont(ofSize: 13, weight: .semibold),
                         .foregroundColor: textColor.withAlphaComponent(0.9),
                         .paragraphStyle: footerStyle
                     ]
@@ -173,10 +177,10 @@ final class RichCodeBlockElement: RichElement, @unchecked Sendable {
         action: RichAction,
         language: String,
         width: CGFloat,
-        textColor: UIColor,
+        textColor: RichColor,
         cornerRadius: CGFloat
     ) -> RichContainerElement {
-        let font = UIFont.systemFont(ofSize: 13, weight: .medium)
+        let font = RichFont.systemFont(ofSize: 13, weight: .medium)
         let insets = RichContainerInsets(left: 16, right: 4)
         let contentWidth = max(1, width - insets.left - insets.right)
         let style = NSMutableParagraphStyle()
@@ -196,10 +200,7 @@ final class RichCodeBlockElement: RichElement, @unchecked Sendable {
             ),
             copyText: ""
         )
-        let icon = UIImage(
-            systemName: "doc.on.doc",
-            withConfiguration: UIImage.SymbolConfiguration(pointSize: 24, weight: .regular)
-        )
+        let icon = RichPlatform.symbol("doc.on.doc", size: 24)
         let copy = RichImageElement(
             id: "\(nodeID)/copy",
             source: RichImageSource(identifier: "\(nodeID)/copy-icon", image: icon),
@@ -223,7 +224,8 @@ final class RichCodeBlockElement: RichElement, @unchecked Sendable {
         return header
     }
 
-    private func localizedString(_ key: String) -> String {
+    private static let viewFullTitle: String = {
+        let key = "rich_code_view_full"
         let resourceBundle = Bundle.module
         let localization = Bundle.preferredLocalizations(
             from: resourceBundle.localizations,
@@ -235,5 +237,5 @@ final class RichCodeBlockElement: RichElement, @unchecked Sendable {
             return resourceBundle.localizedString(forKey: key, value: key, table: nil)
         }
         return bundle.localizedString(forKey: key, value: key, table: nil)
-    }
+    }()
 }
