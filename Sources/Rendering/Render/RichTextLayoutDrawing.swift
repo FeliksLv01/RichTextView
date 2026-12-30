@@ -132,7 +132,7 @@ extension RichTextLayout {
                         height: decorationRunBox.frame.height
                     )
                     guard let gradient = CGGradient(
-                        colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                        colorsSpace: context.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
                         colors: [bottomColor.cgColor, topColor.cgColor] as CFArray,
                         locations: [0, 1]
                     ) else { continue }

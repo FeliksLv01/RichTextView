@@ -20,8 +20,17 @@ private final class MacRenderToken: @unchecked Sendable {
 
 private enum MacDisplayQueue {
     static let shared = DispatchQueue(label: "com.richtextview.macos.display", qos: .userInteractive)
-    static let colorSpace = CGColorSpaceCreateDeviceRGB()
+    static let fallbackColorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
     static let bitmapInfo = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
+}
+
+private struct MacRenderKey: Equatable {
+    let layoutID: ObjectIdentifier
+    let size: CGSize
+    let scale: CGFloat
+    let colorSpace: CGColorSpace
+    let imageRevision: Int
+    let appearance: NSAppearance.Name
 }
 
 @MainActor
@@ -33,7 +42,7 @@ public final class RichTextView: RichInteractionView {
     private let renderToken = MacRenderToken()
     private var contentLayer: CALayer?
     private var selectionLayer: CAShapeLayer?
-    private var renderedKey: (layoutID: ObjectIdentifier, size: CGSize, scale: CGFloat, imageRevision: Int, appearance: NSAppearance.Name)?
+    private var renderedKey: MacRenderKey?
     private var imageRevision = 0
     private var renderer = RichContentRenderer()
     private var document: RichContentDocument?
@@ -247,6 +256,11 @@ public final class RichTextView: RichInteractionView {
         }
     }
 
+    public override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil, usesAsyncLayer { scheduleAsyncRender() }
+    }
+
     public override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
         if usesAsyncLayer { scheduleAsyncRender() }
@@ -328,9 +342,19 @@ public final class RichTextView: RichInteractionView {
         }
         let size = bounds.size
         let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
+        let colorSpace = window?.colorSpace?.cgColorSpace
+            ?? NSScreen.main?.colorSpace?.cgColorSpace
+            ?? MacDisplayQueue.fallbackColorSpace
         let appearance = effectiveAppearance.name
-        let key = (ObjectIdentifier(layout), size, scale, imageRevision, appearance)
-        if let prev = renderedKey, prev == key { return }
+        let key = MacRenderKey(
+            layoutID: ObjectIdentifier(layout),
+            size: size,
+            scale: scale,
+            colorSpace: colorSpace,
+            imageRevision: imageRevision,
+            appearance: appearance
+        )
+        if renderedKey == key { return }
         renderedKey = key
 
         let generation = renderToken.next()
@@ -346,7 +370,7 @@ public final class RichTextView: RichInteractionView {
                 height: pixelHeight,
                 bitsPerComponent: 8,
                 bytesPerRow: 0,
-                space: MacDisplayQueue.colorSpace,
+                space: colorSpace,
                 bitmapInfo: MacDisplayQueue.bitmapInfo
             ) else { return }
             ctx.scaleBy(x: scale, y: scale)

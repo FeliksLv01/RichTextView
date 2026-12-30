@@ -150,5 +150,49 @@ final class MacRenderingTests: XCTestCase {
         view.prepareForReuse()
         XCTAssertNil(view.layer?.sublayers?.first?.contents)
     }
+
+    func testAsyncBitmapMatchesWindowColorSpaceAndSkipsSameSpaceRerender() async throws {
+        let frame = CGRect(x: 0, y: 0, width: 220, height: 60)
+        let srgbWindow = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
+        srgbWindow.colorSpace = .sRGB
+        let p3Window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
+        p3Window.colorSpace = .displayP3
+        let sameSpaceOtherWindow = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
+        sameSpaceOtherWindow.colorSpace = .displayP3
+
+        let view = RichTextView(frame: frame)
+        srgbWindow.contentView = view
+        view.text = "ColorSpace match"
+        view.layoutSubtreeIfNeeded()
+
+        func currentCGImage() -> CGImage? {
+            guard let raw = view.layer?.sublayers?.first?.contents else { return nil }
+            let obj = raw as AnyObject
+            guard CFGetTypeID(obj) == CGImage.typeID else { return nil }
+            return (obj as! CGImage)
+        }
+
+        for _ in 0..<50 where currentCGImage() == nil {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let srgbImage = try XCTUnwrap(currentCGImage())
+        XCTAssertEqual(srgbImage.colorSpace, NSColorSpace.sRGB.cgColorSpace)
+
+        // 切到不同色域窗口（如内屏与外接显示器之间拖动）时自动按目标窗口色域重绘一次。
+        srgbWindow.contentView = nil
+        p3Window.contentView = view
+        for _ in 0..<50 where currentCGImage() === srgbImage {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let p3Image = try XCTUnwrap(currentCGImage())
+        XCTAssertEqual(p3Image.colorSpace, NSColorSpace.displayP3.cgColorSpace)
+
+        // 同色域窗口焦点切换或移动不会重复重绘位图。
+        p3Window.contentView = nil
+        sameSpaceOtherWindow.contentView = view
+        view.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(40))
+        XCTAssertTrue(currentCGImage() === p3Image)
+    }
 }
 #endif
