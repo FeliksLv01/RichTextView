@@ -56,6 +56,14 @@ public final class RichTextView: RichInteractionView {
     private var loads: [String: RichImageLoadTask] = [:]
     private var imageGeneration = 0
     private var mounted: [String: (RichAttachmentElement, NSView)] = [:]
+    // Keep only cleared views on this host. Different provider types can share a reuse identifier.
+    private struct SpareAttachment {
+        let identifier: String
+        let providerType: ObjectIdentifier
+        let view: NSView
+    }
+    private var spares: [SpareAttachment] = []
+    static let spareAttachmentLimit = 4
     private var viewport: CGRect?
 
     public var currentLayout: RichTextLayout? { textLayout }
@@ -409,6 +417,7 @@ public final class RichTextView: RichInteractionView {
     }
 
     public func updateVisibleRect(_ rect: CGRect?) {
+        guard viewport != rect else { return }
         viewport = rect
         updateAttachments()
     }
@@ -423,34 +432,50 @@ public final class RichTextView: RichInteractionView {
     }
 
     private func updateAttachments() {
-        let boxes = (textLayout?.attachmentRunBoxes ?? []).filter { box in viewport?.intersects(box.frame) ?? true }
-        let ids = Set(boxes.map(\.id))
-        for id in mounted.keys where !ids.contains(id) { removeAttachment(id) }
-        for box in boxes {
+        guard let boxes = textLayout?.attachmentRunBoxes, !boxes.isEmpty else {
+            for id in mounted.keys { recycleAttachment(id) }
+            return
+        }
+        let visible = viewport.map { rect in boxes.filter { rect.intersects($0.frame) } } ?? boxes
+        // Retire replaced elements before assigning slots, including changes under the same ID.
+        if !mounted.isEmpty {
+            var remaining = Set(mounted.keys)
+            for box in visible where mounted[box.id]?.0 === box.element { remaining.remove(box.id) }
+            for id in remaining { recycleAttachment(id) }
+        }
+        for box in visible {
             let item = box.element
-            if let old = mounted[item.id], old.0 !== item { removeAttachment(item.id) }
-            let child: NSView
-            if let existing = mounted[item.id] {
-                child = existing.1
-            } else {
-                child = item.provider.makeView()
-                item.provider.updateView(child)
-                addSubview(child)
-                mounted[item.id] = (item, child)
-                configureCopyPolicy(on: child)
-                if let table = child as? RichTableView {
-                    for (id, image) in images { table.setImage(image, for: id) }
-                }
+            let frame = box.contentFrame.integral
+            if let (_, view) = mounted[item.id] {
+                if view.frame != frame { view.frame = frame }
+                continue
             }
-            child.frame = box.contentFrame.integral
+            let type = ObjectIdentifier(Swift.type(of: item.provider))
+            let index = spares.lastIndex { $0.identifier == item.reuseIdentifier && $0.providerType == type }
+            let child = index.map { spares.remove(at: $0).view } ?? item.provider.makeView()
+            item.provider.updateView(child)
+            if child.frame != frame { child.frame = frame }
+            mounted[item.id] = (item, child)
+            configureCopyPolicy(on: child)
+            if let table = child as? RichTableView {
+                for (id, image) in images { table.setImage(image, for: id) }
+            }
+            if child.superview !== self { addSubview(child) }
+            if index != nil { child.isHidden = false }
         }
     }
 
-    private func removeAttachment(_ id: String) {
-        if let (item, view) = mounted.removeValue(forKey: id) {
-            item.provider.prepareForReuse(view)
-            view.removeFromSuperview()
+    private func recycleAttachment(_ id: String) {
+        guard let (item, view) = mounted.removeValue(forKey: id) else { return }
+        item.provider.prepareForReuse(view)
+        guard view.superview === self else { return }
+        // A provider may call AppKit prepareForReuse, which resets the hidden flag.
+        view.isHidden = true
+        if spares.count == Self.spareAttachmentLimit {
+            spares.removeFirst().view.removeFromSuperview()
         }
+        spares.append(SpareAttachment(identifier: item.reuseIdentifier,
+                                      providerType: ObjectIdentifier(Swift.type(of: item.provider)), view: view))
     }
 
     private func resetImages() {
@@ -483,6 +508,10 @@ public final class RichTextView: RichInteractionView {
 
     public override func prepareForReuse() {
         super.prepareForReuse()
+        resetContent()
+    }
+
+    func resetContent() {
         if window?.firstResponder === self { window?.makeFirstResponder(nil) }
         _ = renderToken.next()
         renderedKey = nil
@@ -490,12 +519,13 @@ public final class RichTextView: RichInteractionView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         contentLayer?.contents = nil
+        layer?.contents = nil
         selectionLayer?.isHidden = true
         CATransaction.commit()
         pending?.cancel()
         pending = nil
         resetImages()
-        for id in mounted.keys { removeAttachment(id) }
+        for id in mounted.keys { recycleAttachment(id) }
         document = nil
         overrideConfiguration = nil
         resolver = nil

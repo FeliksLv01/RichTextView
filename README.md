@@ -15,7 +15,7 @@ RichTextView uses CoreText for rich text, Markdown, code blocks, tables, images,
 Use Swift Package Manager with a Swift 6.2+ toolchain. Add the following dependency for iOS or macOS.
 
 ```swift
-.package(url: "https://github.com/FeliksLv01/RichTextView.git", .upToNextMinor(from: "0.4.5"))
+.package(url: "https://github.com/FeliksLv01/RichTextView.git", .upToNextMinor(from: "0.4.6"))
 ```
 
 **Upgrading from 0.4.1?** Version 0.4.2 removes global registration and the flat configuration API. [See the migration guide](#migrating-from-041) before updating.

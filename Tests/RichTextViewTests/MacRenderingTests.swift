@@ -56,17 +56,120 @@ final class MacRenderingTests: XCTestCase {
         XCTAssertNil(view.currentSnapshot)
     }
 
-    func testTableMountsOnlyWhileVisibleAndClearsOnReuse() throws {
+    func testTableClearsSelectionAndReusesCellsWithCurrentCopyPolicy() throws {
         let view = RichTextView(frame: CGRect(x: 0, y: 0, width: 340, height: 300))
         _ = view.setMarkdown("| A | B |\n|---|---|\n| 1 | 2 |")
         let box = try XCTUnwrap(view.currentLayout?.attachmentRunBoxes.first)
-        XCTAssertTrue(view.subviews.contains { $0 is RichTableView })
+        let table = try XCTUnwrap(view.subviews.compactMap { $0 as? RichTableView }.first)
+        let canvas = try XCTUnwrap(table.subviews.compactMap { ($0 as? NSScrollView)?.documentView }.first)
+        let cell = try XCTUnwrap(canvas.subviews.compactMap { $0 as? RichTextView }.first)
+        cell.selectAll(nil)
+        XCTAssertNotNil(cell.currentSelection)
         view.updateVisibleRect(CGRect(x: 0, y: box.frame.maxY + 20, width: 340, height: 100))
-        XCTAssertFalse(view.subviews.contains { $0 is RichTableView })
+        XCTAssertTrue(table.isHidden)
+        XCTAssertNil(cell.currentLayout)
+        XCTAssertNil(cell.currentSelection)
+        XCTAssertNil(cell.copyOwner)
+        view.isCopyingEnabled = false
         view.updateVisibleRect(nil)
-        XCTAssertTrue(view.subviews.contains { $0 is RichTableView })
+        XCTAssertFalse(table.isHidden)
+        XCTAssertTrue(cell.superview === canvas)
+        XCTAssertFalse(cell.isCopyingEnabled)
+        cell.selectAll(nil)
+        XCTAssertNil(cell.currentSelection)
         view.prepareForReuse()
-        XCTAssertTrue(view.subviews.isEmpty)
+        XCTAssertTrue(table.isHidden)
+        XCTAssertNil(cell.currentLayout)
+        view.isCopyingEnabled = true
+        _ = view.setMarkdown("| New | Row |\n|---|---|\n| 3 | 4 |")
+        XCTAssertFalse(table.isHidden)
+        cell.selectAll(nil)
+        XCTAssertEqual(cell.currentSelection?.plainText, "New")
+    }
+
+    func testReusedCodeBlockDropsOldTextAndRechecksCopyPermission() throws {
+        let view = RichTextView(frame: CGRect(x: 0, y: 0, width: 340, height: 300))
+        func apply(_ text: String) {
+            let provider = RichCodeBlockViewProvider(
+                nodeID: "code", copyAction: RichAction(.copyCode(nodeID: "code")),
+                attributedCode: NSAttributedString(string: text, attributes: [.font: NSFont.systemFont(ofSize: 14)]),
+                language: "Swift", backgroundColor: .clear, contentInsets: .zero, cornerRadius: 0
+            )
+            let item = RichAttachmentElement(
+                id: "code", metrics: .init(size: CGSize(width: 300, height: provider.requiredHeight)),
+                reuseIdentifier: RichCodeBlockViewProvider.reuseIdentifier, provider: provider
+            )
+            view.apply(RichElementSnapshot(root: RichContainerElement(id: "root", children: [item])))
+        }
+        apply("old")
+        let block = try XCTUnwrap(view.subviews.compactMap { $0 as? RichCodeBlockView }.first)
+        let button = try XCTUnwrap(block.subviews.compactMap { $0 as? NSButton }.first)
+        let canvas = try XCTUnwrap(block.subviews.compactMap { ($0 as? NSScrollView)?.documentView }.first)
+        let code = try XCTUnwrap(canvas.subviews.compactMap { $0 as? RichTextView }.first)
+        code.selectAll(nil)
+        XCTAssertEqual(code.currentSelection?.plainText, "old")
+        view.prepareForReuse()
+        XCTAssertNil(code.currentSelection)
+        XCTAssertNil(code.currentLayout)
+        XCTAssertFalse(button.isEnabled)
+        view.isCopyingEnabled = false
+        apply("new")
+        XCTAssertFalse(block.isHidden)
+        XCTAssertFalse(button.isEnabled)
+        code.selectAll(nil)
+        XCTAssertNil(code.currentSelection)
+        view.isCopyingEnabled = true
+        code.selectAll(nil)
+        XCTAssertEqual(code.currentSelection?.plainText, "new")
+    }
+
+    private final class Provider: RichAttachmentViewProvider {
+        var made = 0
+        var reset = 0
+        let label: String
+
+        init(_ label: String) { self.label = label }
+        func makeView() -> NSView {
+            made += 1
+            return NSTextField(labelWithString: "")
+        }
+        func updateView(_ view: NSView) { (view as? NSTextField)?.stringValue = label }
+        func prepareForReuse(_ view: NSView) {
+            reset += 1
+            view.prepareForReuse()
+            (view as? NSTextField)?.stringValue = ""
+        }
+    }
+
+    func testAttachmentReplacementAndReuseAreLocalAndBounded() throws {
+        let view = RichTextView(frame: CGRect(x: 0, y: 0, width: 340, height: 300))
+        func apply(_ provider: Provider, key: String = "file", count: Int = 1) {
+            let items = (0..<count).map { index in
+                RichAttachmentElement(id: "attachment-\(index)", metrics: .init(size: CGSize(width: 100, height: 24)),
+                                      reuseIdentifier: key, provider: provider)
+            }
+            view.apply(RichElementSnapshot(root: RichContainerElement(id: "root", children: items)))
+        }
+        let first = Provider("old")
+        let second = Provider("new")
+        apply(first)
+        let field = try XCTUnwrap(view.subviews.first as? NSTextField)
+        apply(second)
+        XCTAssertEqual(first.reset, 1)
+        XCTAssertEqual(second.made, 0)
+        XCTAssertEqual(field.stringValue, "new")
+        view.prepareForReuse()
+        XCTAssertTrue(field.isHidden)
+        XCTAssertEqual(field.stringValue, "")
+        apply(first, key: "other")
+        XCTAssertTrue(field.isHidden)
+        XCTAssertEqual(first.made, 2)
+        apply(second, count: 12)
+        XCTAssertEqual(view.subviews.filter { !$0.isHidden }.count, 12)
+        view.prepareForReuse()
+        XCTAssertEqual(second.reset, 13)
+        XCTAssertLessThanOrEqual(view.subviews.count, RichTextView.spareAttachmentLimit)
+        XCTAssertTrue(view.subviews.allSatisfy(\.isHidden))
     }
 
     func testCoreTextLayoutReusesPreTypesetLinesAcrossThreadsAndIsolatesConcurrentUse() async throws {

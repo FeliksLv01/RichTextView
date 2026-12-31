@@ -14,6 +14,9 @@ private final class HorizontalScrollView: NSScrollView {
 @MainActor
 final class RichTableView: NSView {
     private var cells: [RichTextView] = []
+    private var activeCount = 0
+    private static let spareCellLimit = 24
+    private var imageCells: [String: [RichTextView]] = [:]
     private lazy var scroll: HorizontalScrollView = {
         let view = HorizontalScrollView()
         view.drawsBackground = false
@@ -31,52 +34,64 @@ final class RichTableView: NSView {
     }
 
     func configureCopyPolicy(owner: RichTextView) {
-        for view in cells {
+        for view in cells.prefix(activeCount) {
             view.copyOwner = owner.copyOwner ?? owner
             view.isCopyingEnabled = owner.isCopyingEnabled
         }
     }
 
     func apply(_ model: RichTableLayoutModel) {
-        prepareForReuse()
+        if activeCount > 0 { resetCells() }
         if scroll.superview == nil { addSubview(scroll) }
         canvas.model = model
         canvas.frame = CGRect(origin: .zero, size: model.contentSize)
         for cell in model.rows.joined() {
-            let view = RichTextView(frame: cell.frame)
-            view.isTextSelectionEnabled = true
-            view.actionEventHandler = { [weak self] _, event in
-                guard let self, let host = self.superview as? RichTextView else { return }
-                let translated = RichActionEvent(action: event.action, elementID: event.elementID, range: event.range,
-                    rects: event.rects.map { viewFrame in self.canvas.convert(viewFrame.offsetBy(dx: cell.frame.minX, dy: cell.frame.minY), to: host) },
-                    trigger: event.trigger)
-                if let handler = host.actionEventHandler { handler(host, translated) }
-                else if let handler = host.actionHandler { handler(host, event.action.legacyIdentifier) }
-                else { host.interactionDelegate?.richView(host, didTrigger: translated) }
+            if activeCount == cells.count {
+                let view = RichTextView(frame: cell.frame)
+                view.isTextSelectionEnabled = true
+                view.actionEventHandler = { [weak self] source, event in
+                    guard let self, !source.isHiddenOrHasHiddenAncestor, let host = self.superview as? RichTextView else { return }
+                    let translated = RichActionEvent(action: event.action, elementID: event.elementID, range: event.range,
+                        rects: event.rects.map { source.convert($0, to: host) }, trigger: event.trigger)
+                    if let handler = host.actionEventHandler { handler(host, translated) }
+                    else if let handler = host.actionHandler { handler(host, event.action.legacyIdentifier) }
+                    else { host.interactionDelegate?.richView(host, didTrigger: translated) }
+                }
+                cells.append(view)
+                canvas.addSubview(view)
             }
+            let view = cells[activeCount]
+            activeCount += 1
+            if view.frame != cell.frame { view.frame = cell.frame }
             view.apply(cell.layout)
-            cells.append(view)
-            canvas.addSubview(view)
+            for id in cell.layout.remoteImageSources.keys { imageCells[id, default: []].append(view) }
+            if view.isHidden { view.isHidden = false }
         }
         canvas.needsDisplay = true
         needsLayout = true
     }
 
     func setImage(_ image: NSImage, for identifier: String) {
-        for view in cells where view.currentLayout?.remoteImageSources[identifier] != nil {
-            view.setImage(image, for: identifier)
+        for view in imageCells[identifier] ?? [] { view.setImage(image, for: identifier) }
+    }
+
+    private func resetCells() {
+        imageCells.removeAll(keepingCapacity: true)
+        for view in cells.prefix(activeCount) {
+            view.resetContent()
+            view.copyOwner = nil
+            view.isCopyingEnabled = false
+            view.isHidden = true
         }
+        activeCount = 0
+        canvas.model = nil
+        canvas.scroll(.zero)
     }
 
     override func prepareForReuse() {
         super.prepareForReuse()
-        for view in cells {
-            view.prepareForReuse()
-            view.removeFromSuperview()
-        }
-        cells.removeAll()
-        canvas.model = nil
-        canvas.scroll(.zero)
+        resetCells()
+        while cells.count > Self.spareCellLimit { cells.removeLast().removeFromSuperview() }
     }
 }
 
@@ -112,7 +127,12 @@ enum RichCodeBlockHeaderView {
 
 @MainActor
 final class RichCodeBlockView: NSView {
-    private lazy var code = RichTextView()
+    private lazy var code: RichTextView = {
+        let view = RichTextView()
+        view.isTextSelectionEnabled = true
+        view.lineBreakMode = .byClipping
+        return view
+    }()
     private var fill: NSColor = .clear
 
     override func viewDidChangeEffectiveAppearance() {
@@ -148,7 +168,7 @@ final class RichCodeBlockView: NSView {
     override var isFlipped: Bool { true }
 
     func apply(attributedCode: NSAttributedString, language: String?, backgroundColor: NSColor,
-               contentInsets: RichContainerInsets, cornerRadius: CGFloat) {
+               contentInsets: RichContainerInsets, cornerRadius: CGFloat, size: CGSize) {
         if scroll.superview == nil {
             addSubview(scroll)
             addSubview(languageLabel)
@@ -164,9 +184,6 @@ final class RichCodeBlockView: NSView {
         header = languageLabel.stringValue.isEmpty ? 0 : RichCodeBlockHeaderView.height
         copyButton.isHidden = header == 0
         languageLabel.isHidden = header == 0
-        code.isTextSelectionEnabled = true
-        code.lineBreakMode = .byClipping
-        let size = RichCodeBlockViewProvider.requiredContentSize(for: attributedCode, contentInsets: contentInsets)
         canvas.frame = CGRect(origin: .zero, size: size)
         code.frame = CGRect(x: insets.left, y: insets.bottom, width: max(1, size.width - insets.left - insets.right),
                             height: max(1, size.height - insets.top - insets.bottom))
@@ -189,13 +206,17 @@ final class RichCodeBlockView: NSView {
     }
 
     @objc private func copyCode() {
-        guard let host = superview as? RichTextView else { return }
+        guard !isHiddenOrHasHiddenAncestor, copyButton.isEnabled, let host = superview as? RichTextView else { return }
         host.handleContentTap(at: convert(CGPoint(x: copyButton.frame.midX, y: copyButton.frame.midY), to: host))
     }
 
     override func prepareForReuse() {
         super.prepareForReuse()
-        code.prepareForReuse()
+        code.resetContent()
+        code.copyOwner = nil
+        code.isCopyingEnabled = false
+        copyButton.isEnabled = false
+        languageLabel.stringValue = ""
         canvas.scroll(.zero)
     }
 }

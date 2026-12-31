@@ -10,6 +10,7 @@ final class RichCodeBlockViewProvider: RichAttachmentViewProvider, @unchecked Se
     let copyAction: RichAction
     let copyElementID: String
     let requiredHeight: CGFloat
+    private let contentSize: CGSize
     private let attributedCode: NSAttributedString
     private let language: String?
     private let backgroundColor: RichColor
@@ -32,10 +33,11 @@ final class RichCodeBlockViewProvider: RichAttachmentViewProvider, @unchecked Se
         self.backgroundColor = backgroundColor
         self.contentInsets = contentInsets
         self.cornerRadius = cornerRadius
-        requiredHeight = Self.requiredContentSize(
+        contentSize = Self.requiredContentSize(
             for: attributedCode,
             contentInsets: contentInsets
-        ).height + ((language?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false) ? RichCodeBlockHeaderView.height : 0)
+        )
+        requiredHeight = contentSize.height + ((language?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false) ? RichCodeBlockHeaderView.height : 0)
     }
 
     func copyRegion(in box: RichAttachmentRunBox) -> RichInteractiveRegion? {
@@ -54,6 +56,10 @@ final class RichCodeBlockViewProvider: RichAttachmentViewProvider, @unchecked Se
     @MainActor
     func updateView(_ view: RichPlatformView) {
         guard let view = view as? RichCodeBlockView else { return }
+        #if os(macOS)
+        view.apply(attributedCode: attributedCode, language: language, backgroundColor: backgroundColor,
+                   contentInsets: contentInsets, cornerRadius: cornerRadius, size: contentSize)
+        #else
         view.apply(
             attributedCode: attributedCode,
             language: language,
@@ -61,6 +67,7 @@ final class RichCodeBlockViewProvider: RichAttachmentViewProvider, @unchecked Se
             contentInsets: contentInsets,
             cornerRadius: cornerRadius
         )
+        #endif
     }
 
     @MainActor
