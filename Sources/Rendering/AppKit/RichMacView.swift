@@ -2,48 +2,14 @@
 import AppKit
 import QuartzCore
 
-private final class MacRenderToken: @unchecked Sendable {
-    private let lock = NSLock()
-    private var value: UInt64 = 0
-
-    func next() -> UInt64 {
-        lock.withLock {
-            value &+= 1
-            return value
-        }
-    }
-
-    func isCancelled(_ generation: UInt64) -> Bool {
-        lock.withLock { value != generation }
-    }
-}
-
-private enum MacDisplayQueue {
-    static let shared = DispatchQueue(label: "com.richtextview.macos.display", qos: .userInteractive)
-    static let fallbackColorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
-    static let bitmapInfo = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
-}
-
-private struct MacRenderKey: Equatable {
-    let layoutID: ObjectIdentifier
-    let size: CGSize
-    let scale: CGFloat
-    let colorSpace: CGColorSpace
-    let imageRevision: Int
-    let appearance: NSAppearance.Name
-}
-
 @MainActor
 public final class RichTextView: RichInteractionView {
     public typealias Configuration = RichTextViewConfiguration
-    private static let maxAsyncDimension: CGFloat = 2048
 
     private let engine: RichTextLayoutEngine
-    private let renderToken = MacRenderToken()
-    private var contentLayer: CALayer?
+    private let displayPipeline = RichMacDisplay()
+    private weak var observedClip: NSClipView?
     private var selectionLayer: CAShapeLayer?
-    private var renderedKey: MacRenderKey?
-    private var imageRevision = 0
     private var renderer = RichContentRenderer()
     private var document: RichContentDocument?
     private var overrideConfiguration: Configuration?
@@ -53,6 +19,7 @@ public final class RichTextView: RichInteractionView {
     private var fixed = false
     private var pending: Task<Void, Never>?
     private var images: [String: NSImage] = [:]
+    private var imageRegions: [String: [CGRect]]?
     private var loads: [String: RichImageLoadTask] = [:]
     private var imageGeneration = 0
     private var mounted: [String: (RichAttachmentElement, NSView)] = [:]
@@ -73,21 +40,31 @@ public final class RichTextView: RichInteractionView {
     public var displaysAsynchronously = true {
         didSet {
             guard oldValue != displaysAsynchronously else { return }
-            renderedKey = nil
             if displaysAsynchronously {
+                layer?.contents = nil
+                updateSelectionLayer()
                 scheduleAsyncRender()
             } else {
-                _ = renderToken.next()
-                contentLayer?.contents = nil
-                contentLayer?.isHidden = true
+                observe(nil)
+                displayPipeline.reset()
                 selectionLayer?.isHidden = true
-                needsDisplay = true
             }
+            needsDisplay = true
         }
     }
     public var animatesStreamingChanges = false
     public var didDisplay: (() -> Void)?
-    public var imageLoader: RichImageLoader? { didSet { resetImages(); loadImages() } }
+    public var imageLoader: RichImageLoader? {
+        didSet {
+            let hadImages = !images.isEmpty
+            resetImages()
+            if hadImages {
+                displayPipeline.reset()
+                if displaysAsynchronously { scheduleAsyncRender() } else { needsDisplay = true }
+            }
+            loadImages()
+        }
+    }
     public var font = NSFont.systemFont(ofSize: NSFont.systemFontSize) { didSet { refreshText() } }
     public var textColor = NSColor.labelColor { didSet { refreshText() } }
     public var numberOfLines = 0 { didSet { refreshText() } }
@@ -118,11 +95,7 @@ public final class RichTextView: RichInteractionView {
         setAccessibilityRole(.staticText)
     }
 
-    private var usesAsyncLayer: Bool {
-        displaysAsynchronously && bounds.width <= Self.maxAsyncDimension && bounds.height <= Self.maxAsyncDimension
-    }
-
-    public override var wantsUpdateLayer: Bool { usesAsyncLayer }
+    public override var wantsUpdateLayer: Bool { displaysAsynchronously }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
@@ -254,10 +227,9 @@ public final class RichTextView: RichInteractionView {
     public override func layout() {
         super.layout()
         relayout()
-        if usesAsyncLayer {
+        if displaysAsynchronously {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
-            contentLayer?.frame = bounds
             selectionLayer?.frame = bounds
             CATransaction.commit()
             scheduleAsyncRender()
@@ -266,17 +238,35 @@ public final class RichTextView: RichInteractionView {
 
     public override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if window != nil, usesAsyncLayer { scheduleAsyncRender() }
+        if window != nil, displaysAsynchronously {
+            scheduleAsyncRender()
+        } else if window == nil {
+            observe(nil)
+            if RichMacDisplay.needsTiles(bounds.size) { displayPipeline.reset() }
+        }
+    }
+
+    public override func viewDidHide() {
+        super.viewDidHide()
+        if RichMacDisplay.needsTiles(bounds.size) {
+            observe(nil)
+            displayPipeline.reset()
+        }
+    }
+
+    public override func viewDidUnhide() {
+        super.viewDidUnhide()
+        if RichMacDisplay.needsTiles(bounds.size) { scheduleAsyncRender() }
     }
 
     public override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
-        if usesAsyncLayer { scheduleAsyncRender() }
+        if displaysAsynchronously { scheduleAsyncRender() }
     }
 
     public override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
-        if usesAsyncLayer {
+        if displaysAsynchronously {
             updateSelectionLayer()
             scheduleAsyncRender()
         }
@@ -286,18 +276,16 @@ public final class RichTextView: RichInteractionView {
         guard textLayout !== layout else { return }
         pending = nil
         resetImages()
+        imageRegions = nil
         textLayout = layout
-        renderedKey = nil
+        displayPipeline.reset()
         setAccessibilityValue(layout.textRunBoxes.map(\.text.string).joined(separator: "\n"))
         updateAttachments()
         loadImages()
         invalidateIntrinsicContentSize()
-        if usesAsyncLayer {
+        if displaysAsynchronously {
             scheduleAsyncRender()
         } else {
-            _ = renderToken.next()
-            contentLayer?.contents = nil
-            contentLayer?.isHidden = true
             selectionLayer?.isHidden = true
             needsDisplay = true
         }
@@ -305,7 +293,7 @@ public final class RichTextView: RichInteractionView {
     }
 
     override func selectionHighlightsDidChange() {
-        if usesAsyncLayer {
+        if displaysAsynchronously {
             updateSelectionLayer()
         } else {
             needsDisplay = true
@@ -323,7 +311,7 @@ public final class RichTextView: RichInteractionView {
         }
         let shape = selectionLayer ?? {
             let s = CAShapeLayer()
-            if let contentLayer {
+            if let contentLayer = displayPipeline.layer {
                 rootLayer.insertSublayer(s, above: contentLayer)
             } else {
                 rootLayer.addSublayer(s)
@@ -341,73 +329,37 @@ public final class RichTextView: RichInteractionView {
         shape.isHidden = false
     }
 
-    private func scheduleAsyncRender() {
-        guard let layout = textLayout, bounds.width > 0, bounds.height > 0 else {
-            _ = renderToken.next()
-            renderedKey = nil
-            contentLayer?.contents = nil
-            return
+    private func observe(_ clip: NSClipView?) {
+        guard clip !== observedClip else { return }
+        let center = NotificationCenter.default
+        if let old = observedClip {
+            center.removeObserver(self, name: NSView.boundsDidChangeNotification, object: old)
         }
-        let size = bounds.size
-        let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
-        let colorSpace = window?.colorSpace?.cgColorSpace
-            ?? NSScreen.main?.colorSpace?.cgColorSpace
-            ?? MacDisplayQueue.fallbackColorSpace
-        let appearance = effectiveAppearance.name
-        let key = MacRenderKey(
-            layoutID: ObjectIdentifier(layout),
-            size: size,
-            scale: scale,
-            colorSpace: colorSpace,
-            imageRevision: imageRevision,
-            appearance: appearance
-        )
-        if renderedKey == key { return }
-        renderedKey = key
-
-        let generation = renderToken.next()
-        let token = renderToken
-        let loadedImages = images
-        MacDisplayQueue.shared.async { [weak self] in
-            guard !token.isCancelled(generation) else { return }
-            let pixelWidth = max(1, Int(ceil(size.width * scale)))
-            let pixelHeight = max(1, Int(ceil(size.height * scale)))
-            guard let ctx = CGContext(
-                data: nil,
-                width: pixelWidth,
-                height: pixelHeight,
-                bitsPerComponent: 8,
-                bytesPerRow: 0,
-                space: colorSpace,
-                bitmapInfo: MacDisplayQueue.bitmapInfo
-            ) else { return }
-            ctx.scaleBy(x: scale, y: scale)
-            let isCancelled: () -> Bool = { token.isCancelled(generation) }
-            appearance.performAsCurrent {
-                layout.draw(in: ctx, size: size, loadedImages: loadedImages, isCancelled: isCancelled)
-            }
-            guard !token.isCancelled(generation), let cgImage = ctx.makeImage() else { return }
-            DispatchQueue.main.async { [weak self] in
-                guard let self, !token.isCancelled(generation), self.usesAsyncLayer, let rootLayer = self.layer else { return }
-                CATransaction.begin()
-                CATransaction.setDisableActions(true)
-                let content = self.contentLayer ?? {
-                    let c = CALayer()
-                    rootLayer.insertSublayer(c, at: 0)
-                    self.contentLayer = c
-                    return c
-                }()
-                content.frame = self.bounds
-                content.contentsScale = scale
-                content.contents = cgImage
-                content.isHidden = false
-                CATransaction.commit()
-            }
+        observedClip = clip
+        if let clip {
+            center.addObserver(self, selector: #selector(clipBoundsChanged),
+                               name: NSView.boundsDidChangeNotification, object: clip)
         }
     }
 
+    @objc private func clipBoundsChanged(_ notification: Notification) {
+        scheduleAsyncRender()
+    }
+
+    private func scheduleAsyncRender(dirty: [CGRect]? = nil) {
+        guard displaysAsynchronously, let layout = textLayout else { return }
+        let automatic = viewport == nil && RichMacDisplay.needsTiles(bounds.size)
+        guard !automatic || (window != nil && !isHiddenOrHasHiddenAncestor) else {
+            observe(nil)
+            displayPipeline.reset()
+            return
+        }
+        observe(automatic ? enclosingScrollView?.contentView : nil)
+        displayPipeline.update(view: self, layout: layout, images: images, viewport: viewport, dirty: dirty)
+    }
+
     public override func draw(_ dirtyRect: NSRect) {
-        guard !usesAsyncLayer, let ctx = NSGraphicsContext.current?.cgContext, let textLayout else { return }
+        guard !displaysAsynchronously, let ctx = NSGraphicsContext.current?.cgContext, let textLayout else { return }
         ctx.saveGState()
         ctx.translateBy(x: 0, y: bounds.height)
         ctx.scaleBy(x: 1, y: -1)
@@ -416,10 +368,12 @@ public final class RichTextView: RichInteractionView {
         drawSelection(in: ctx)
     }
 
+    /// Pass a viewport in view coordinates, .null when offscreen, or nil for automatic AppKit clipping.
     public func updateVisibleRect(_ rect: CGRect?) {
         guard viewport != rect else { return }
         viewport = rect
         updateAttachments()
+        scheduleAsyncRender()
     }
 
     func updateAttachmentCopyPolicy() {
@@ -497,10 +451,14 @@ public final class RichTextView: RichInteractionView {
 
     public func setImage(_ image: NSImage, for identifier: String) {
         images[identifier] = image
-        imageRevision &+= 1
         for (_, view) in mounted.values { (view as? RichTableView)?.setImage(image, for: identifier) }
-        if usesAsyncLayer {
-            scheduleAsyncRender()
+        if displaysAsynchronously {
+            if RichMacDisplay.needsTiles(bounds.size), let textLayout {
+                if imageRegions == nil { imageRegions = textLayout.imageRegions() }
+                if let dirty = imageRegions?[identifier] { scheduleAsyncRender(dirty: dirty) }
+            } else {
+                scheduleAsyncRender(dirty: [bounds])
+            }
         } else {
             needsDisplay = true
         }
@@ -513,18 +471,17 @@ public final class RichTextView: RichInteractionView {
 
     func resetContent() {
         if window?.firstResponder === self { window?.makeFirstResponder(nil) }
-        _ = renderToken.next()
-        renderedKey = nil
-        imageRevision = 0
+        observe(nil)
+        displayPipeline.reset()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        contentLayer?.contents = nil
         layer?.contents = nil
         selectionLayer?.isHidden = true
         CATransaction.commit()
         pending?.cancel()
         pending = nil
         resetImages()
+        imageRegions = nil
         for id in mounted.keys { recycleAttachment(id) }
         document = nil
         overrideConfiguration = nil
@@ -538,7 +495,29 @@ public final class RichTextView: RichInteractionView {
         textLayout = nil
         setAccessibilityValue(nil)
         invalidateIntrinsicContentSize()
-        if !usesAsyncLayer { needsDisplay = true }
+        if !displaysAsynchronously { needsDisplay = true }
+    }
+}
+
+private extension RichTextLayout {
+    // Build once on the first image delivery. Use line metrics rather than asking CoreText
+    // to recreate a long text block if its lines are currently in use by the worker.
+    func imageRegions() -> [String: [CGRect]] {
+        var result: [String: [CGRect]] = [:]
+        for box in imageRunBoxes { result[box.element.source.identifier, default: []].append(box.frame) }
+        for box in textRunBoxes {
+            let text = box.layout.attributedText
+            var index = 0
+            let lines = box.layout.lines
+            text.enumerateAttribute(RichCoreTextAttribute.inlineImage, in: NSRange(location: 0, length: text.length)) { value, range, _ in
+                guard let image = value as? RichInlineImageAttachment else { return }
+                while index < lines.count && NSMaxRange(lines[index].range) <= range.location { index += 1 }
+                guard index < lines.count else { return }
+                let line = lines[index].frame.offsetBy(dx: box.frame.minX, dy: box.frame.minY)
+                result[image.identifier, default: []].append(line)
+            }
+        }
+        return result
     }
 }
 #endif

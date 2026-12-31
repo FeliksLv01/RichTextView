@@ -146,7 +146,18 @@ compares content, builder/resolver inputs, child elements, width, traits, and
 configuration before reusing an element. Changes to those inputs can invalidate
 reuse. Math measurement uses a bounded cache. The view guards asynchronous
 layout results with a generation, and the drawing layer rejects obsolete
-display work. Small views replace their bitmap atomically. Large views use
+display work. Small views replace their bitmap atomically.
+
+On macOS, asynchronous drawing follows the enclosing scroll view automatically.
+Views larger than 1024 points on either axis use 512-point tiles. Visible tiles
+take priority. Prefetch extends half a viewport (up to 256 points per side),
+and retained tiles extend one viewport (up to 512 points per side), rounded
+outward to tile boundaries. Image delivery invalidates the affected tiles.
+Use `updateVisibleRect(_:)` to override clipping, `.null` to release offscreen
+pixels, and `nil` to resume automatic clipping. Each view owns its own bitmaps.
+Setting `displaysAsynchronously` to false keeps AppKit drawing synchronous.
+
+On iOS, large views use
 Core Animation tiles by default. For a scrollable document,
 pass the viewport in view coordinates to `updateVisibleRect(_:)` as scrolling
 and layout change. The renderer draws 512-point square tiles on a serial
