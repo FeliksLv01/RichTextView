@@ -4,7 +4,7 @@ import AppKit
 /// Owns only this view's pixels. Large documents allocate tiles near the viewport.
 @MainActor
 final class RichMacDisplay {
-    private struct Target: Equatable, Sendable {
+    fileprivate struct Target: Equatable, Sendable {
         let layout: ObjectIdentifier
         let size: CGSize
         let scale: CGFloat
@@ -21,7 +21,7 @@ final class RichMacDisplay {
         }
     }
 
-    private final class Job: @unchecked Sendable {
+    fileprivate final class Job: @unchecked Sendable {
         private let lock = NSLock()
         private var active = true
         private var visible: Bool
@@ -42,10 +42,18 @@ final class RichMacDisplay {
         DispatchQueue(label: "com.richtextview.macos.display.\($0)", qos: .userInteractive)
     }
     private static var nextQueue = 0
+
+    fileprivate static func enqueueBitmap(_ render: @escaping @Sendable () -> Void) {
+        let queue = bitmapQueues[nextQueue]
+        nextQueue = (nextQueue + 1) % bitmapQueues.count
+        queue.async(execute: render)
+    }
+
     private nonisolated static let edge: CGFloat = 512
     private static let fallbackSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
     private var target: Target?
     private var bitmapJob: Job?
+    private var pendingPreload: RichTextPreload?
     private var jobs: [Tile: Job] = [:]
     private var tiles: [Tile: CALayer] = [:]
     private var lastWindow: TileWindow?
@@ -87,6 +95,7 @@ final class RichMacDisplay {
         guard target != nil else { return }
         bitmapJob?.cancel()
         bitmapJob = nil
+        pendingPreload = nil
         for job in jobs.values { job.cancel() }
         jobs.removeAll()
         target = nil
@@ -99,8 +108,17 @@ final class RichMacDisplay {
         CATransaction.commit()
     }
 
+    fileprivate static func target(for view: NSView, layout: RichTextLayout, size: CGSize) -> Target {
+        let screen = view.window?.screen ?? NSScreen.main
+        let space = view.window?.colorSpace?.cgColorSpace ?? screen?.colorSpace?.cgColorSpace
+        return Target(layout: ObjectIdentifier(layout), size: size,
+                          scale: view.window?.backingScaleFactor ?? screen?.backingScaleFactor ?? 2,
+                          space: space.flatMap { $0.model == .rgb ? $0 : nil } ?? Self.fallbackSpace,
+                          appearance: view.effectiveAppearance.name)
+    }
+
     func update(view: NSView, layout: RichTextLayout, images: [String: NSImage],
-                viewport: CGRect?, dirty: [CGRect]? = nil) {
+                viewport: CGRect?, dirty: [CGRect]? = nil, preload: RichTextPreload? = nil) {
         let size = view.bounds.size
         guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0,
               let root = view.layer else { reset(); return }
@@ -111,12 +129,7 @@ final class RichMacDisplay {
             if target != nil { reset() }
             return
         }
-        let screen = view.window?.screen ?? NSScreen.main
-        let space = view.window?.colorSpace?.cgColorSpace ?? screen?.colorSpace?.cgColorSpace
-        let next = Target(layout: ObjectIdentifier(layout), size: size,
-                          scale: view.window?.backingScaleFactor ?? screen?.backingScaleFactor ?? 2,
-                          space: space.flatMap { $0.model == .rgb ? $0 : nil } ?? Self.fallbackSpace,
-                          appearance: view.effectiveAppearance.name)
+        let next = Self.target(for: view, layout: layout, size: size)
         let changed = target != next
         if changed {
             reset(keepingBitmap: !tiled && target?.layout == next.layout)
@@ -128,26 +141,36 @@ final class RichMacDisplay {
             content.frame = view.bounds
             content.contentsScale = next.scale
             layer = content
+            if let preload, preload.layout === layout, preload.target == next, images.isEmpty {
+                let image = preload.display { [weak self, weak preload] image in
+                    guard let self, let preload, self.pendingPreload === preload else { return }
+                    self.pendingPreload = nil
+                    self.present(image)
+                }
+                if let image {
+                    content.contents = image
+                } else {
+                    pendingPreload = preload
+                }
+                CATransaction.commit()
+                return
+            }
             CATransaction.commit()
         }
         if !tiled {
-            guard changed || dirty != nil || (bitmapJob == nil && layer?.contents == nil) else { return }
+            guard changed || dirty != nil || (bitmapJob == nil && pendingPreload == nil && layer?.contents == nil) else { return }
+            pendingPreload = nil
             bitmapJob?.cancel()
             let job = Job(visible: true, images: images)
             bitmapJob = job
-            let queue = Self.bitmapQueues[Self.nextQueue]
-            Self.nextQueue = (Self.nextQueue + 1) % Self.bitmapQueues.count
-            queue.async { [weak self, weak job, weak layout] in
+            Self.enqueueBitmap { [weak self, weak job, weak layout] in
                 guard let job, let layout, !job.isCancelled else { return }
                 let image = Self.render(document, target: next, layout: layout, job: job)
                 guard !job.isCancelled else { return }
                 DispatchQueue.main.async { [weak self] in
                     guard let self, bitmapJob === job else { return }
                     bitmapJob = nil
-                    CATransaction.begin()
-                    CATransaction.setDisableActions(true)
-                    layer?.contents = image
-                    CATransaction.commit()
+                    present(image)
                 }
             }
             return
@@ -191,6 +214,13 @@ final class RichMacDisplay {
         }
     }
 
+    private func present(_ image: CGImage?) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer?.contents = image
+        CATransaction.commit()
+    }
+
     private func enqueue(_ frame: CGRect, target: Target, layout: RichTextLayout,
                          images: [String: NSImage], visible: Bool) {
         let key = Tile(frame: frame)
@@ -218,7 +248,7 @@ final class RichMacDisplay {
         }
     }
 
-    private nonisolated static func render(_ frame: CGRect, target: Target, layout: RichTextLayout,
+    fileprivate nonisolated static func render(_ frame: CGRect, target: Target, layout: RichTextLayout,
                                            job: Job) -> CGImage? {
         let scale = target.scale
         let info = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
@@ -231,5 +261,79 @@ final class RichMacDisplay {
         }
         return job.isCancelled ? nil : context.makeImage()
     }
+}
+
+/// A speculative bitmap for a fixed layout. Keep it until the row is displayed or leaves the prefetch range.
+/// A matching row takes over pending work without waiting for other prefetch tasks.
+@MainActor
+public final class RichTextPreload {
+    fileprivate let layout: RichTextLayout
+    fileprivate let target: RichMacDisplay.Target
+    private let job = RichMacDisplay.Job(visible: false, images: [:])
+    private let bitmap = Bitmap()
+    private let render: @Sendable () -> Void
+
+    fileprivate typealias Completion = @MainActor @Sendable (CGImage?) -> Void
+
+    // Publish the image on the worker. A scroll event can bind the row while the main
+    // queue is still busy and a separate main-queue publication would arrive too late.
+    private final class Bitmap: @unchecked Sendable {
+        let lock = NSLock()
+        var started = false
+        var image: CGImage?
+        var waiting: [Completion] = []
+
+        func claim() -> Bool {
+            lock.withLock {
+                guard !started else { return false }
+                started = true
+                return true
+            }
+        }
+
+        func finish(_ image: CGImage?) {
+            let callbacks = lock.withLock {
+                self.image = image
+                if image == nil { started = false }
+                defer { waiting = [] }
+                return waiting
+            }
+            if !callbacks.isEmpty {
+                DispatchQueue.main.async { callbacks.forEach { $0(image) } }
+            }
+        }
+    }
+
+    public var isReady: Bool { bitmap.lock.withLock { bitmap.image != nil } }
+
+    public init?(layout: RichTextLayout, size: CGSize, in reference: NSView) {
+        guard size.width > 0, size.height > 0, !RichMacDisplay.needsTiles(size),
+              !layout.textRunBoxes.isEmpty, layout.imageRunBoxes.isEmpty, layout.attachmentRunBoxes.isEmpty else { return nil }
+        self.layout = layout
+        target = RichMacDisplay.target(for: reference, layout: layout, size: size)
+        render = { [weak bitmap, weak job, weak layout, target] in
+            guard let job, let layout, let bitmap, bitmap.claim(), !job.isCancelled else { return }
+            let result = RichMacDisplay.render(CGRect(origin: .zero, size: size), target: target, layout: layout, job: job)
+            if !job.isCancelled { bitmap.finish(result) }
+        }
+        RichDisplayWorker.shared.async(priority: .prefetch, render)
+    }
+
+    fileprivate func display(_ completion: @escaping Completion) -> CGImage? {
+        bitmap.lock.withLock {
+            if let image = bitmap.image { return image }
+            bitmap.waiting.append(completion)
+            // Only the first waiting view needs to promote the speculative request.
+            // Either queue may claim it, and an already-running render is reused.
+            if !bitmap.started, bitmap.waiting.count == 1 { RichMacDisplay.enqueueBitmap(render) }
+            return nil
+        }
+    }
+
+    public func matches(_ layout: RichTextLayout, size: CGSize, in reference: NSView) -> Bool {
+        self.layout === layout && target == RichMacDisplay.target(for: reference, layout: layout, size: size)
+    }
+
+    deinit { job.cancel() }
 }
 #endif

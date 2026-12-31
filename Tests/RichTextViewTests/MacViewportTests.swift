@@ -1,5 +1,6 @@
 #if os(macOS)
 import AppKit
+import os
 import XCTest
 @testable import RichTextView
 
@@ -15,6 +16,110 @@ final class MacViewportTests: XCTestCase {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
         XCTFail("Timed out waiting for a display transaction")
+    }
+
+    func testFinishedPreloadCanBindDuringTheSameMainThreadTurn() throws {
+        let frame = CGRect(x: 0, y: 0, width: 320, height: 60)
+        let view = RichTextView(frame: frame)
+        view.text = "Scrolling"
+        let layout = try XCTUnwrap(view.textLayout)
+        view.prepareForReuse()
+        let bitmap = try XCTUnwrap(RichTextPreload(layout: layout, size: frame.size, in: view))
+        // A FIFO marker waits for the renderer without servicing main-queue callbacks.
+        let finished = DispatchSemaphore(value: 0)
+        RichDisplayWorker.shared.async(priority: .prefetch) { finished.signal() }
+        XCTAssertEqual(finished.wait(timeout: .now() + 2), .success)
+        XCTAssertTrue(bitmap.isReady)
+        view.apply(layout, preload: bitmap)
+        XCTAssertNotNil(view.layer?.sublayers?.first?.contents)
+    }
+
+    func testInvalidatingPreloadedPixelsPreservesLayoutAndSelection() async throws {
+        let view = RichTextView(frame: CGRect(x: 0, y: 0, width: 320, height: 60))
+        let alternatePalette = OSAllocatedUnfairLock(initialState: false)
+        view.textColor = NSColor(name: nil) { _ in alternatePalette.withLock { $0 } ? .red : .blue }
+        view.text = "A selected message"
+        let layout = try XCTUnwrap(view.textLayout)
+        view.prepareForReuse()
+        let preload = try XCTUnwrap(RichTextPreload(layout: layout, size: view.bounds.size, in: view))
+        try await waitUntil { preload.isReady }
+        view.apply(layout, preload: preload)
+        let content = try XCTUnwrap(view.layer?.sublayers?.first)
+        let original = try XCTUnwrap(content.contents as AnyObject?) as! CGImage
+        view.isTextSelectionEnabled = true
+        view.selectText(in: NSRange(location: 0, length: 1))
+        let selection = try XCTUnwrap(view.currentSelection)
+        alternatePalette.withLock { $0 = true }
+        view.invalidateDrawing()
+        try await waitUntil { content.contents != nil && content.contents as AnyObject? !== original }
+        let repainted = try XCTUnwrap(content.contents as AnyObject?) as! CGImage
+        XCTAssertNotEqual(try XCTUnwrap(original.dataProvider?.data) as Data, try XCTUnwrap(repainted.dataProvider?.data) as Data)
+        XCTAssertTrue(view.textLayout === layout)
+        XCTAssertEqual(view.currentSelection, selection)
+    }
+
+    func testQueuedPreloadPromotesOnceAndIgnoresReusedView() async throws {
+        let frame = CGRect(x: 0, y: 0, width: 320, height: 60)
+        let first = RichTextView(frame: frame)
+        let second = RichTextView(frame: frame)
+        first.text = "A message entering the viewport"
+        let layout = try XCTUnwrap(first.textLayout)
+        first.prepareForReuse()
+
+        let gate = DispatchSemaphore(value: 0)
+        RichDisplayWorker.shared.async { _ = gate.wait(timeout: .now() + 4) }
+        defer { gate.signal() }
+        let bitmap = try XCTUnwrap(RichTextPreload(layout: layout, size: frame.size, in: first))
+        XCTAssertFalse(bitmap.isReady)
+        first.apply(layout, preload: bitmap)
+        first.prepareForReuse()
+        second.apply(layout, preload: bitmap)
+        try await waitUntil { bitmap.isReady && second.layer?.sublayers?.first?.contents != nil }
+        XCTAssertNil(first.layer?.sublayers?.first?.contents)
+
+        let image = try XCTUnwrap(second.layer?.sublayers?.first?.contents as AnyObject?)
+        gate.signal()
+        let drained = expectation(description: "Original prefetch has drained")
+        RichDisplayWorker.shared.async(priority: .prefetch) { drained.fulfill() }
+        await fulfillment(of: [drained], timeout: 2)
+        first.apply(layout, preload: bitmap)
+        XCTAssertTrue(first.layer?.sublayers?.first?.contents as AnyObject? === image)
+    }
+
+    func testPreloadDisplaysImmediatelyOnlyForMatchingContentAndEnvironment() async throws {
+        let frame = CGRect(x: 0, y: 0, width: 320, height: 60)
+        let view = RichTextView(frame: frame)
+        view.appearance = NSAppearance(named: .aqua)
+        view.text = "A short message"
+        let layout = try XCTUnwrap(view.textLayout)
+        let bitmap = try XCTUnwrap(RichTextPreload(layout: layout, size: frame.size, in: view))
+        try await waitUntil { bitmap.isReady }
+        view.prepareForReuse()
+        view.apply(layout, preload: bitmap)
+        let original = try XCTUnwrap(view.layer?.sublayers?.first?.contents as AnyObject?)
+        view.prepareForReuse()
+        view.apply(layout, preload: bitmap)
+        XCTAssertTrue(view.layer?.sublayers?.first?.contents as AnyObject? === original)
+
+        view.prepareForReuse()
+        view.text = "A changed message"
+        let edited = try XCTUnwrap(view.textLayout)
+        view.prepareForReuse()
+        view.apply(edited, preload: bitmap)
+        XCTAssertNil(view.layer?.sublayers?.first?.contents)
+        try await waitUntil { view.layer?.sublayers?.first?.contents != nil }
+        XCTAssertFalse(view.layer?.sublayers?.first?.contents as AnyObject? === original)
+
+        view.prepareForReuse()
+        view.setFrameSize(CGSize(width: 280, height: 60))
+        view.apply(layout, preload: bitmap)
+        XCTAssertNil(view.layer?.sublayers?.first?.contents)
+        view.prepareForReuse()
+        view.frame = frame
+        view.appearance = NSAppearance(named: .darkAqua)
+        view.apply(layout, preload: bitmap)
+        XCTAssertNil(view.layer?.sublayers?.first?.contents)
+        XCTAssertNil(RichTextPreload(layout: layout, size: CGSize(width: 320, height: 6000), in: view))
     }
 
     func testScrollViewTracksLongDocumentWithoutExplicitViewport() async throws {

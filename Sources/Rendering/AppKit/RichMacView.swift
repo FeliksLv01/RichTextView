@@ -169,12 +169,16 @@ public final class RichTextView: RichInteractionView {
     }
 
     public func apply(_ layout: RichTextLayout) {
+        apply(layout, preload: nil)
+    }
+
+    public func apply(_ layout: RichTextLayout, preload: RichTextPreload?) {
         pending?.cancel()
         source = nil
         document = nil
         currentSnapshot = layout.snapshot
         fixed = true
-        display(layout)
+        display(layout, preload: preload)
     }
 
     private func invalidateContent() {
@@ -272,7 +276,17 @@ public final class RichTextView: RichInteractionView {
         }
     }
 
-    private func display(_ layout: RichTextLayout) {
+    /// Repaint dynamic colors without replacing the layout, selection or attachments.
+    public func invalidateDrawing() {
+        if displaysAsynchronously {
+            updateSelectionLayer()
+            scheduleAsyncRender(dirty: [bounds])
+        } else {
+            needsDisplay = true
+        }
+    }
+
+    private func display(_ layout: RichTextLayout, preload: RichTextPreload? = nil) {
         guard textLayout !== layout else { return }
         pending = nil
         resetImages()
@@ -284,7 +298,7 @@ public final class RichTextView: RichInteractionView {
         loadImages()
         invalidateIntrinsicContentSize()
         if displaysAsynchronously {
-            scheduleAsyncRender()
+            scheduleAsyncRender(preload: preload)
         } else {
             selectionLayer?.isHidden = true
             needsDisplay = true
@@ -346,7 +360,7 @@ public final class RichTextView: RichInteractionView {
         scheduleAsyncRender()
     }
 
-    private func scheduleAsyncRender(dirty: [CGRect]? = nil) {
+    private func scheduleAsyncRender(dirty: [CGRect]? = nil, preload: RichTextPreload? = nil) {
         guard displaysAsynchronously, let layout = textLayout else { return }
         let automatic = viewport == nil && RichMacDisplay.needsTiles(bounds.size)
         guard !automatic || (window != nil && !isHiddenOrHasHiddenAncestor) else {
@@ -355,7 +369,7 @@ public final class RichTextView: RichInteractionView {
             return
         }
         observe(automatic ? enclosingScrollView?.contentView : nil)
-        displayPipeline.update(view: self, layout: layout, images: images, viewport: viewport, dirty: dirty)
+        displayPipeline.update(view: self, layout: layout, images: images, viewport: viewport, dirty: dirty, preload: preload)
     }
 
     public override func draw(_ dirtyRect: NSRect) {
